@@ -1,4 +1,8 @@
 from tkinter import IntVar
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from tkinter.ttk import Entry
 
 
 class ReceiptItem:
@@ -11,6 +15,10 @@ class ReceiptItem:
     count: int
     day_count: int
     total_price: IntVar
+    if TYPE_CHECKING:
+        form_pointer_count: Entry
+        form_pointer_days: Entry
+        form_pointer_total: IntVar
 
     def __init__(self, label: str, price_label: str, price: int, template_code: str, receipt_label: str):
         """
@@ -33,10 +41,19 @@ class ReceiptItem:
         ",price={self.price}, template_code={self.template_code}, " \
         " count={self.count}, day_count={self.day_count}, total_price={self.total_price})"
 
-    def calculate_price(self):
+    def refresh_receipt_count(self) -> None:
         self.receipt_count = self.count * self.day_count
+
+    def calculate_price(self):
+        self.refresh_receipt_count()
         self.total_price.set(self.price * self.receipt_count)
-        #print(f"{self.label}  Price calculated: {self.total_price.get()}")
+
+    def unit_price_text(self) -> str:
+        """Jednotkovou cenu pro výstup určuje uložený řádek, ne dnešní ceník."""
+        if not self.receipt_count:
+            return "-"
+        price, remainder = divmod(self.total_price.get(), self.receipt_count)
+        return f"{price},-" if not remainder else "-"
 
     def set_count(self, count: int):
         self.count = count

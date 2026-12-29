@@ -1,10 +1,10 @@
 from tkinter import messagebox
 
 class ReceiptValidator:
-    """Validates receipt form data before saving/printing"""
+    """Kontroluje doklad, nikoli přijetí peněz."""
     
     def validate_customer_data(self, name, document_id, address, payment_date):
-        """Validates customer information"""
+        """Datum je povinný text na dokladu, nikoli ověřený okamžik platby."""
         if not name:
             messagebox.showerror("Chyba", "Vyplňte jméno plátce")
             return False

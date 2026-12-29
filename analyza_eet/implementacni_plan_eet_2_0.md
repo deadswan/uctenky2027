@@ -49,13 +49,13 @@ Plán zachovává **12 etap A–L** a stálá ID kroků. Rozhodnutí A01–A12 j
 - [x] **B01 – Oddělit testovací cesty.** Testovací konfigurace musí mířit na dočasnou SQLite, dočasná PDF a exporty. Automatický test nesmí otevřít provozní databázi ani skutečnou tiskárnu. Na lokálním stroji nejsou produkční data.
 - [x] **B02 – Založit syntetické doklady.** [Sada `synthetic_receipts`](../tests/conftest.py) obsahuje běžný pobyt (P01), zapůjčení grilu (P14), pobyt s obecním poplatkem (A06), doplatek po uhrazené zálohové faktuře (P10) a plně uhrazený pobyt s nulovým doplatkem. [Test uložení a načtení](../tests/test_synthetic_receipts.py) používá dočasnou SQLite a ověřuje i zachování čísla dokladu `007` a čísla průkazu `0012`.
   - Spuštění z kořene projektu s nainstalovaným pytest: `python -m pytest -q tests\test_synthetic_receipts.py`
-- [x] **B03 – Zafixovat výpočet ceny.** [Regresní testy](../tests/test_receipt_totals.py) na dokladech z B02 ověřují [výpočet ceny dokladu](../lib/Receipt.py#L272): řádkové částky za noc i jednorázové prádlo, obecní poplatek, přičtení a odebrání pomocné položky, vyloučení obou bezplatných položek a nezáporný doplatek. U P10 zůstává cena 2 652 Kč, po záloze 1 000 Kč je doplatek 1 652 Kč. Při zavedení EET neměnit ceník ani výpočty ubytování.
+- [x] **B03 – Zafixovat výpočet ceny.** [Regresní testy](../tests/test_receipt_totals.py) na dokladech z B02 ověřují [výpočet ceny dokladu](../lib/Receipt.py#L274): řádkové částky za noc i jednorázové prádlo, obecní poplatek, přičtení a odebrání pomocné položky, vyloučení obou bezplatných položek a nezáporný doplatek. U P10 zůstává cena 2 652 Kč, po záloze 1 000 Kč je doplatek 1 652 Kč. Při zavedení EET neměnit ceník ani výpočty ubytování.
   - Spuštění z kořene projektu: `python -m pytest -q tests\test_receipt_totals.py`
 - [x] **B04 – Zafixovat historii.** [Test dvojího uložení](../tests/test_synthetic_receipts.py) ověřuje dvě verze téhož dokladu po přidání grilu. Původní cena 2 652 Kč a doplatek 1 652 Kč zůstávají v historii. Pouze druhá verze (2 752 Kč, doplatek 1 752 Kč) je aktuální a načte se podle čísla dokladu.
   - Spuštění samostatně: `python -m pytest -q tests\test_synthetic_receipts.py -k second_save`
-- [x] **B05 – Zachytit dnešní poruchové cesty.** [Pět testů](../tests/test_receipt_failures.py) kontroluje stav dočasné SQLite druhým spojením. Jde o popis dnešního chování [s tiskem](../form2.py#L193) i [bez tisku](../form2.py#L227), nikoli cílové chování etapy C.
-  - **Selhání SQLite:** žádná uložená verze. Obě cesty přesto volají generování PDF. „Uložit a vytisknout“ pokračuje i na termotisk, „Pouze uložit“ zamkne formulář. Při opravě C04 změnit očekávání testů.
-  - **Selhání PDF:** jedna uložená verze, výjimka se předá volajícímu, termotisk se nespustí. **Selhání termotisku:** jedna uložená verze, obsluha vidí chybu, tlačítko zůstává aktivní (C06–C07).
+- [x] **B05 – Zachytit původní poruchové cesty.** [Testy formuláře](../tests/test_receipt_failures.py) kontrolují stav dočasné SQLite druhým spojením. Níže je výchozí stav před etapou C pro obě tlačítka [formuláře](../form2.py).
+  - **Selhání SQLite před C04:** žádná uložená verze, přesto se spustilo PDF. „Uložit a vytisknout“ pokračovalo na termotisk, „Pouze uložit“ zamklo formulář. Testy již ověřují opravené chování C04.
+  - **Selhání PDF před etapou C:** jedna uložená verze, výjimka se předala volajícímu, termotisk se nespustil. **Selhání termotisku před C06:** jedna uložená verze, obsluha viděla chybu, tlačítko zůstalo aktivní. Testy již ověřují uzamčení dokladu a samostatné opakování tisku.
   - Spuštění: `python -m pytest -q tests\test_receipt_failures.py`
 - [x] **B06 – Oddělit testy od uživatelského rozhraní.** [Sdílené testovací pomůcky](../tests/conftest.py) načítají Tkinter a model dokladu až na vyžádání, používají dočasné cesty a blokují navazování síťových spojení. [Testy formuláře](../tests/test_receipt_failures.py) používají skryté okno a náhrady dialogů, PDF a tiskárny. Při chybějícím průkazu ověřují hlášení bez zápisu a výstupů.
   - Sběr testů nevyžaduje Tkinter ani tiskové knihovny. Nové testy platebních pravidel mají pracovat s prostými hodnotami bez formuláře, `tk_root` a `synthetic_receipts`.
@@ -66,18 +66,18 @@ Plán zachovává **12 etap A–L** a stálá ID kroků. Rozhodnutí A01–A12 j
 
 ## C. Opravit tok dokladu ještě bez EET
 
-**Závislost:** B. **Odpovídá:** vývoj. Tuto etapu doporučuji převzít samostatně: její výsledek má být užitečný i bez fiskálního napojení.
+**Závislost:** B. **Odpovídá:** vývoj. **Stav:** C01–C08 dokončeny a ověřeny na syntetických dokladech bez fiskálního napojení.
 
-- [ ] **C01 – Přečíst skutečný obsah formuláře.** Před potvrzením načíst i právě editované pole počtu nebo dní. Dnes se řádky aktualizují hlavně při [opuštění pole](../lib/ReceiptUIRenderer.py#L40). Test: napsat hodnotu a potvrdit bez přechodu jinam.
-- [ ] **C02 – Oddělit validaci dokladu a platby.** Zachovat kontrolu jména, průkazu, adresy a textového data ve [validátoru dokladu](../lib/ReceiptValidator.py#L6). Tyto údaje neprokazují skutečnou platbu, její způsob, částku ani čas a nepatří do fiskální zprávy.
-- [ ] **C03 – Sjednotit obě cesty uložení.** Tlačítka mají volat jednu operaci zápisu dokladu. Volba tisku nesmí měnit validaci ani počet zápisů.
-- [ ] **C04 – Přestat po selhání DB hlásit úspěch.** Pokud zápis neprošel, nevytvářet PDF, netisknout, neposílat a nezamykat formulář jako hotový. Pokud host peníze fyzicky již předal, pokyn pro obsluhu nesmí znít „vyberte je znovu“.
-- [ ] **C05 – Oddělit nový doklad od editace.** Neexistující číslo při hledání nesmí otevřít editaci se zbytky údajů předchozího hosta. Editace při uložení musí znát verzi, ze které vychází.
-- [ ] **C06 – Opravit výsledek termotisku.** [Správce tiskárny](../lib/ReceiptPrinterManager.py#L43) musí rozlišit úspěch, nedostupnou tiskárnu a chybu tisku. Selhání tisku po zápisu nabídne opakovat jen výstup.
-- [ ] **C07 – Zavést „Vytisknout kopii“.** Kopie načte uložené částky konkrétní verze; znovu neuloží doklad a nepřepočítá historickou cenu podle dnešního ceníku.
-- [ ] **C08 – Opravit popis způsobu úhrady ve výstupech.** [Termotisk](../lib/Printer.py#L22) nemá označit QR platbu za hotovostní. [PDF šablona](../template/receiptTemplate.html#L149), ODS i archiv mají číst uložené údaje; žádný z těchto výstupů nebude odesílatelem EET.
+- [x] **C01 – Přečíst skutečný obsah formuláře.** [Kontrola řádků](../lib/ReceiptUIRenderer.py) se spouští při opuštění pole i před potvrzením. Obě tlačítka převezmou právě zadané počty a dny, přepočtou změněné řádky, cenu i doplatek. [Testy formuláře](../tests/test_receipt_failures.py) ověřují potvrzení bez opuštění pole a zastavení při neplatném vstupu.
+- [x] **C02 – Oddělit validaci dokladu a platby.** [Validátor dokladu](../lib/ReceiptValidator.py#L6) nadále kontroluje jméno, průkaz, adresu a textové datum. Uložení dokladu není inkaso a může mít nulový doplatek. [Validátor nového inkasa](../lib/PaymentValidator.py) je pro samostatný úkon v etapě F: vyžaduje kladnou částku v celých Kč, hotovost nebo QR a čas s pásmem, nikoli údaje hosta. [Testy inkasa](../tests/test_payment_validation.py) běží bez Tkinteru.
+- [x] **C03 – Sjednotit obě cesty uložení.** „Pouze uložit“ i „Uložit a vytisknout“ volají [společnou operaci](../form2.py#L191) se stejnou validací, jedním zápisem a jedním vytvořením PDF. Volba tisku určuje pouze termotisk.
+- [x] **C04 – Přestat po selhání DB hlásit úspěch.** Obě tlačítka při neúspěšném zápisu zastaví zpracování bez PDF, tisku či zamčení formuláře. Hlášení doporučuje po odstranění chyby zopakovat uložení, nikoli výběr peněz. [Testy](../tests/test_receipt_failures.py) ověřují i to, že po opakování vznikne jediná verze.
+- [x] **C05 – Oddělit nový doklad od editace.** Neúspěšné hledání vyčistí údaje hosta a zamkne formulář. Nový doklad nemá `version_id`, načtený nese ID řádku SQLite. [Úložiště](../lib/ReceiptDataManager.py) při zápisu odmítne obsazené číslo nového dokladu i editaci zastaralé verze. Předchozí verze zůstávají v historii.
+- [x] **C06 – Opravit výsledek termotisku.** [Správce tiskárny](../lib/ReceiptPrinterManager.py) vrací úspěch, nedostupnost nebo chybu tisku a uzavírá spojení po každém pokusu. Doklad se zamkne ihned po úspěšném zápisu. Při poruše může obsluha zopakovat jen termotisk bez nového zápisu či PDF, nebo tisk zrušit.
+- [x] **C07 – Zavést „Vytisknout kopii“.** Tlačítko je dostupné po uložení nebo načtení dokladu. Kopie čte podle čísla a ID verze, nikoli z rozepsaných polí nebo z novější verze. Použije uložené řádkové částky, cenu a doplatek; jednotkovou cenu zobrazí z uloženého mezisoučtu a počtu účtovaných jednotek. [Test pěti kopií](../tests/test_receipt_failures.py) ověřuje i změnu ceníku a absenci dalšího zápisu a PDF.
+- [x] **C08 – Opravit popis způsobu úhrady ve výstupech.** [Termotisk](../lib/Printer.py#L40) a [PDF](../template/receiptTemplate.html#L164) vycházejí z téže uložené verze. [ODS](../lib/ReceiptDataManager.py#L383) a [měsíční archiv](../archiver.py#L133) čtou aktuální uložené verze včetně čísel s úvodními nulami. Všude se uvádí QR „ano/ne“ bez předpokladu hotovosti. Opakování vytvoření PDF neprovede další zápis.
 
-**Převzetí C:** pět kopií, porucha tiskárny ani měsíční archiv nezmění uložené částky a nezaloží žádnou platbu.
+**Převzetí C:** `python -m pytest -q tests` – prošlo 59 testů etap B a C. V samostatném scénáři P10 po simulované poruše tiskárny, pěti kopiích a vytvoření měsíčního archivu zůstala v dočasné SQLite jediná nezměněná verze: cena 2 652 Kč, záloha 1 000 Kč, doplatek 1 652 Kč. Výstupy nezaložily platbu ani neodeslaly tržbu. Ověřeny byly soubory PDF a ODS; fyzická tiskárna byla nahrazena simulací.
 
 ## D. Navrhnout platební model a identifikátory
 
@@ -105,17 +105,17 @@ Plán zachovává **12 etap A–L** a stálá ID kroků. Rozhodnutí A01–A12 j
 
 ## E. Zavést migrace, transakce a ochranu historie
 
-**Závislost:** B a D. **Dotčená oblast:** [SQLite úložiště](../lib/ReceiptDataManager.py#L79). Migrace nesmí založit tržby ze starých dokladů. Obnovu databázové zálohy po ostrém odeslání řeší J04–J06.
+**Závislost:** B a D. **Dotčená oblast:** [SQLite úložiště](../lib/ReceiptDataManager.py#L80). Migrace nesmí založit tržby ze starých dokladů. Obnovu databázové zálohy po ostrém odeslání řeší J04–J06.
 
 - [ ] **E01 – Zavést verzi schématu.** Migrace má mít známou vstupní a cílovou verzi. Nepodporovaná či neúplná verze musí zastavit nové finanční zápisy s vysvětlením, nikoli pokračovat s chybějícími sloupci.
-- [ ] **E02 – Pořídit zálohu před změnou schématu.** Použít konzistentní snímek přes SQLite backup API. Dnešní [kopírování databázového souboru](../lib/ReceiptDataManager.py#L321) není vhodný základ pro obnovu při souběžných zápisech. Ověřit, že snímek lze skutečně otevřít.
+- [ ] **E02 – Pořídit zálohu před změnou schématu.** Použít konzistentní snímek přes SQLite backup API. Dnešní [kopírování databázového souboru](../lib/ReceiptDataManager.py#L353) není vhodný základ pro obnovu při souběžných zápisech. Ověřit, že snímek lze skutečně otevřít.
 - [ ] **E03 – Přidat vazbu na verze dokladů.** Spojit platbu s příslušným vyúčtováním a konkrétní verzí. U starých dokladů vazby na platby nedomýšlet.
 - [ ] **E04 – Přidat deník plateb a vratek.** Vynutit vazby na vyúčtování a původní platbu u vratky, unikátní klíč pokynu a kontrolu rozpadu částek. Každé spojení do SQLite má zapnutou kontrolu cizích klíčů.
 - [ ] **E05 – Přidat frontu fiskálních tržeb.** Jeden řádek na logickou tržbu: neměnná data, prostředí, stav a vazba na platbu. U opravy P07 rozlišit zápornou a kladnou část téhož pokynu. Dvojklik nesmí zopakovat ani jednu.
 - [ ] **E06 – Přidat deník odesílacích pokusů.** Pro každý pokus uložit vlastní UUID, pořadí, čas, první/opakovaný pokus, výsledek, případný POK a diagnostiku. Starý pokus se novým nepřepisuje.
-- [ ] **E07 – Opravit číslování.** Současný [návrh čísla dokladu](../lib/ReceiptDataManager.py#L193) přes maximum nestačí pro souběh. Nové číslo rezervovat uvnitř zápisové transakce. Logickou řadu fiskálních tržeb vést samostatně; inkaso a vratka mají různá čísla. Chyba čtení čítače nesmí vrátit číslo `1` jako náhradní řešení.
+- [ ] **E07 – Opravit číslování.** Současný [návrh čísla dokladu](../lib/ReceiptDataManager.py#L191) přes maximum nestačí pro souběh. Nové číslo rezervovat uvnitř zápisové transakce. Logickou řadu fiskálních tržeb vést samostatně; inkaso a vratka mají různá čísla. Chyba čtení čítače nesmí vrátit číslo `1` jako náhradní řešení.
 - [ ] **E08 – Zapsat úkon atomicky.** V jedné transakci uložit pohyb nebo opravu, vazbu na doklad, potřebná fiskální čísla a položky fronty. U P07 zapsat obě části opravy společně, nebo žádnou. **Síťové volání nepatří dovnitř databázové transakce.**
-- [ ] **E09 – Chránit souběžnou editaci.** Při [uložení nové verze](../lib/ReceiptDataManager.py#L279) ověřit, že dosud platí očekávaná verze. Jestli doklad změnilo druhé okno, vrátit konflikt; nezneplatnit mezitím uloženou změnu.
+- [ ] **E09 – Chránit souběžnou editaci.** Při rozšíření zápisu o platby zachovat kontrolu verze z C05 i ve společné transakci E08. Při konfliktu nezneplatnit mezitím uloženou změnu ani nevytvořit platbu či položku fronty.
 - [ ] **E10 – Nemigrovat historii jako nová inkasa.** Starý příznak QR, datum vytvoření verze, zálohová faktura ani řádek ODS nestačí k určení platby. Výchozí migrace vytvoří **nula** nových fiskálních tržeb. Zachovat textová čísla dokladů a průkazů, počty verzí, současné částky i historii.
 - [ ] **E11 – Ověřit zachování údajů o zálohových fakturách.** Podle A08 neimportovat otevřené zálohy z účetnictví. U stávajících dokladů zachovat číslo faktury a částku beze změny, bez vzniku platby, kreditu či položky fronty.
 - [ ] **E12 – Otestovat migraci dvakrát a s přerušením.** Porovnat před/po počty a obsah verzí, součty, čitelnost exportu a prázdnou fiskální frontu. Provést kontrolu integrity a cizích klíčů. Ověřit dvě současná přidělení čísla na souborové testovací SQLite, nikoli jen v paměti.
@@ -244,6 +244,6 @@ Označení P01–P14 odkazují na [příklady A12](./pravidla_kempu_etapa_A.md).
 
 ## Doporučený další krok
 
-**Pokračovat krokem C01 – před potvrzením načíst i právě editované pole formuláře.** Etapa C proběhne bez odesílání na FS. Při opravách C04 a C06 upravit očekávání testů B05 tak, aby chránila nové chování.
+**Pokračovat krokem D01 – svázat verze dokladu s vyúčtováním.** ID uložené verze z C05 označuje konkrétní podobu dokladu, nikoli celé vyúčtování nebo platbu.
 
 **Podklady pro schválení:** [zákon č. 180/2026 Sb., zejména §§ 4–8 a 14–20](https://eet.gov.cz/assets/cs/cmsmedia/pro-vyvojare/Uplne_zneni_Zakon_o_EET.pdf) · [oficiální rozcestník EET 2.0](https://eet.gov.cz/cs/o-eet/dokumenty-k-eet-2-0) · [příklady FS: zálohy, kauce, opravy a opakování, zejména str. 10–12, 25–30 a 33](https://eet.gov.cz/assets/cs/cmsmedia/pro-vyvojare/EET_popis_polozek_datove_zpravy.pdf) · [technická specifikace rozhraní v1.2](https://eet.gov.cz/assets/cs/cmsmedia/pro-vyvojare/EET_popis_rozhrani_v1.2.pdf) · [provozní podmínky produkce](https://eet.gov.cz/assets/cs/cmsmedia/pro-vyvojare/EET_pristupove_provozni_informace_Produk-4.pdf) a [Playgroundu](https://eet.gov.cz/assets/cs/cmsmedia/pro-vyvojare/EET_pristupove_provozni_informace_playgr-4.pdf).

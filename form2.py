@@ -5,13 +5,15 @@ import sys
 from pathlib import Path
 from datetime import datetime
 
+from jinja2 import TemplateError
+
 sys.path.append(str(Path(__file__).parent))
 
 from lib.Receipt import Receipt
 from lib.Config import Config
 from lib.ReceiptDataManager import ReceiptDataManager
 from lib.ReceiptUIRenderer import ReceiptUIRenderer
-from lib.ReceiptPrinterManager import ReceiptPrinterManager
+from lib.ReceiptPrinterManager import PrintResult, ReceiptPrinterManager
 from lib.ReceiptValidator import ReceiptValidator
 from lib.ReceiptPdfRenderer import ReceiptPdfRenderer
 
@@ -30,13 +32,6 @@ class ReceiptForm:
         self.ui_renderer = ReceiptUIRenderer()
         self.validator = ReceiptValidator()
         
-        #xself.printer_manager = ReceiptPrinterManager()
-        #x# Check printer availability
-        #xif not self.printer_manager.is_ready():
-        #x    messagebox.showerror("Chyba", f"Nenalezena tiskárna účenek.\n\nZkontrolujte, že je připojená a zapnutá a spusťe program znovu.")
-        #x    self.root.destroy()
-        #x    return
-
         self.create_form()
     
     def update_customer_name(self, event):
@@ -91,25 +86,31 @@ class ReceiptForm:
     def update_total_price(self):
         self.refresh_total_and_balance()
     
+    def _set_inputs_enabled(self, enabled: bool) -> None:
+        state = "normal" if enabled else "disabled"
+        self.copy_button.configure(
+            state="normal" if self.current_receipt.version_id is not None else "disabled"
+        )
+        for field in (
+            self.client_name_entry,
+            self.document_id_entry,
+            self.client_address_entry,
+            self.payment_date_entry,
+            self.note_entry,
+            self.aux_item_text_entry,
+            self.aux_item_amount_entry,
+            self.deposit_invoice_number_entry,
+            self.deposit_amount_entry,
+            self.account_transfer_checkbutton,
+        ):
+            field.configure(state=state)
+        for item in self.current_receipt:
+            item.form_pointer_count.configure(state=state)
+            item.form_pointer_days.configure(state=state)
+
     def disable_form_fields(self):
         """Disable all input fields in the form"""
-        self.client_name_entry.config(state="disabled")
-        self.document_id_entry.config(state="disabled")
-        self.client_address_entry.config(state="disabled")
-        self.payment_date_entry.config(state="disabled")
-        self.note_entry.configure(state="disabled")
-        self.aux_item_text_entry.config(state="disabled")
-        self.aux_item_amount_entry.config(state="disabled")
-        self.deposit_invoice_number_entry.config(state="disabled")
-        self.deposit_amount_entry.config(state="disabled")
-        self.account_transfer_checkbutton.config(state="disabled")
-      
-        for item in self.current_receipt:
-            if hasattr(item, 'form_pointer_count') and item.form_pointer_count:
-                item.form_pointer_count.config(state="disabled")
-            if hasattr(item, 'form_pointer_days') and item.form_pointer_days:
-                item.form_pointer_days.config(state="disabled")
-
+        self._set_inputs_enabled(False)
         self.print_button.config(state="disabled")
         self.save_button.config(state="disabled")
 
@@ -131,41 +132,16 @@ class ReceiptForm:
 
     def enable_form_fields(self):
         """Enable all input fields in the form"""
-        self.client_name_entry.config(state="normal")
-        self.document_id_entry.config(state="normal")
-        self.client_address_entry.config(state="normal")
-        self.payment_date_entry.config(state="normal")
-        self.note_entry.configure(state="normal")
-        self.aux_item_text_entry.config(state="normal")
-        self.aux_item_amount_entry.config(state="normal")
-        self.deposit_invoice_number_entry.config(state="normal")
-        self.deposit_amount_entry.config(state="normal")
-
-        self.client_name_entry.state(["!disabled","!readonly"])
-        self.document_id_entry.state(["!disabled","!readonly"]) 
-        self.client_address_entry.state(["!disabled","!readonly"])
-        self.payment_date_entry.state(["!disabled","!readonly"])
-        self.aux_item_text_entry.state(["!disabled", "!readonly"])
-        self.aux_item_amount_entry.state(["!disabled", "!readonly"])
-        self.deposit_invoice_number_entry.state(["!disabled", "!readonly"])
-        self.deposit_amount_entry.state(["!disabled", "!readonly"])
-        self.account_transfer_checkbutton.config(state="normal")
-
-        for item in self.current_receipt:
-            if hasattr(item, 'form_pointer_count') and item.form_pointer_count:
-                item.form_pointer_count.config(state="normal")
-                item.form_pointer_count.state(["!disabled","!readonly"])
-            if hasattr(item, 'form_pointer_days') and item.form_pointer_days:
-                item.form_pointer_days.config(state="normal")
-                item.form_pointer_days.state(["!disabled","!readonly"])
-
+        self._set_inputs_enabled(True)
         self.print_button.config(state="normal")
         self.save_button.config(state="normal")
-        ## refrest main window:
         self.refocus_main_window()
 
-    def sync_form_to_receipt(self):
+    def sync_form_to_receipt(self) -> bool:
         """Synchronize form values to receipt object"""
+        if not self.ui_renderer.sync_rows(self.current_receipt):
+            return False
+
         self.current_receipt.customer_name.set_value(self.client_name_entry.get())
         self.current_receipt.document_id.set_value(self.document_id_entry.get())
         self.current_receipt.customer_address.set_value(self.client_address_entry.get())
@@ -188,73 +164,81 @@ class ReceiptForm:
         self.refresh_total_and_balance()
         return True
 
-        
+    def print_button_click_handler(self) -> None:
+        self._save_receipt(with_print=True)
 
-    def print_button_click_handler(self):
-        """Handle the print button click event"""
-        # Validate form
-        validation_ok = self.validator.validate_customer_data(
+    def save_button_click_handler(self) -> None:
+        self._save_receipt(with_print=False)
+
+    def _load_saved_receipt(self) -> Receipt | None:
+        """Pro výstupy načte přesnou verzi bez zásahu do rozepsaného dokladu."""
+        version_id = self.current_receipt.version_id
+        if version_id is None:
+            messagebox.showerror("Výstup dokladu", "Nejdříve uložte nebo načtěte doklad.")
+            return None
+        snapshot = Receipt()
+        number = self.current_receipt.receipt_nr.get_value()
+        if not self.data_manager.load_receipt(snapshot, number, version_id=version_id):
+            return None
+        return snapshot
+
+    def copy_button_click_handler(self) -> None:
+        """Vytiskne uloženou verzi, nikoli neuložené změny ve formuláři."""
+        snapshot = self._load_saved_receipt()
+        if snapshot is not None:
+            self._print_saved_receipt(snapshot)
+
+    def _save_receipt(self, *, with_print: bool) -> None:
+        """Obě tlačítka ověří a uloží tentýž doklad právě jednou."""
+        if self.save_button.instate(["disabled"]):
+            return
+        if not self.validator.validate_customer_data(
             self.client_name_entry.get(),
             self.document_id_entry.get(),
             self.client_address_entry.get(),
-            self.payment_date_entry.get()
-        )
-        
-        if not validation_ok:
+            self.payment_date_entry.get(),
+        ):
             return
-        
-        # preventivni prenacteni formulare do receipt objektu
         if not self.sync_form_to_receipt():
             return
 
-        # Save form content
-        self.data_manager.save_receipt(self.current_receipt)
-        # self.data_manager.create_export()
-        self.render_pdf_image(self.current_receipt)
-        
-        # Print receipt
-        printer_manager = ReceiptPrinterManager()
-
-        print_ok = printer_manager.print_receipt(self.current_receipt)
-        if print_ok:
-            self.disable_form_fields()
-
-        try:
-            printer_manager.close()
-        except Exception as e:
-            print( f"Nepodařilo se zavřít tiskárnu: {e}")
-
-    def save_button_click_handler(self):
-        """Handle the save button click event"""
-        # Validate form
-        validation_ok = self.validator.validate_customer_data(
-            self.client_name_entry.get(),
-            self.document_id_entry.get(),
-            self.client_address_entry.get(),
-            self.payment_date_entry.get()
-        )
-
-        if not validation_ok:
+        if not self.data_manager.save_receipt(self.current_receipt):
             return
-        
-        # preventivni prenacteni formulare do receipt objektu
-        if not self.sync_form_to_receipt():
-            return
-            
-        # Save form content
-        self.data_manager.save_receipt(self.current_receipt)
-        #self.data_manager.create_export()
-        self.render_pdf_image(self.current_receipt)
-        
-        # Disable form fields after saving
+
         self.disable_form_fields()
+        snapshot = self._load_saved_receipt()
+        if snapshot is None or not self.render_pdf_image(snapshot):
+            return
+        if with_print:
+            self._print_saved_receipt(snapshot)
+
+    def _print_saved_receipt(self, receipt: Receipt) -> None:
+        """Každý další pokus opakuje jen termotisk již uloženého dokladu."""
+        while True:
+            manager = ReceiptPrinterManager()
+            result = manager.print_receipt(receipt)
+            if result is PrintResult.SUCCESS:
+                return
+            reason = (
+                "Tiskárna není dostupná. Zkontrolujte připojení a napájení."
+                if result is PrintResult.UNAVAILABLE
+                else "Tisk se nezdařil. Před opakováním zkontrolujte vytištěný výstup."
+            )
+            detail = f"\n{manager.last_error}" if manager.last_error else ""
+            if not messagebox.askretrycancel(
+                "Tisk dokladu",
+                f"Doklad {receipt.receipt_nr.get_value()} je uložen.\n"
+                f"{reason}{detail}\n\nOpakovat pouze tisk?",
+                parent=self.root,
+            ):
+                return
 
     def export_button_click_handler(self):
         """Handle the export button click event"""
 
         def request_password():
             """Request password for export"""
-            password = tk.simpledialog.askstring("Export", "Zadejte heslo pro export dat:", show='*')
+            password = simpledialog.askstring("Export", "Zadejte heslo pro export dat:", show='*')
             if not password:
                 messagebox.showerror("Chyba", "Export zrušen. Heslo nebylo zadáno.")
                 return None
@@ -273,8 +257,8 @@ class ReceiptForm:
             messagebox.showerror("Chyba", "Zadané heslo je nesprávné. Export dat nebude proveden.")
             return
         
-        self.data_manager.create_export()
-        messagebox.showinfo("Export dokončen", "Data byla úspěšně exportována.")
+        if self.data_manager.create_export():
+            messagebox.showinfo("Export dokončen", "Data byla úspěšně exportována.")
 
 
     def create_new_receipt(self):
@@ -297,17 +281,22 @@ class ReceiptForm:
 
     def get_edit_receipt_nr(self):
         """Load a receipt by its number for editing"""
-        receipt_nr = self.receipt_nr_to_edit_entry.get()
+        receipt_nr = self.receipt_nr_to_edit_entry.get().strip()
 
         if not self.validator.validate_receipt_number(receipt_nr):
             return
         
-        self.current_receipt.erase()    
-        self.current_receipt.receipt_nr.set_value(str(receipt_nr))
-        self.enable_form_fields()
-        
-        if self.data_manager.load_receipt(self.current_receipt, receipt_nr):
+        if not self.data_manager.load_receipt(self.current_receipt, receipt_nr):
+            self.current_receipt.erase()
+            # Zakázaná pole Tkinteru nelze vymazat pomocí delete().
+            self._set_inputs_enabled(True)
             self.update_form()
+            self.disable_form_fields()
+            self.receipt_nr_to_edit_entry.focus_set()
+            return
+
+        self.enable_form_fields()
+        self.update_form()
 
     def update_form(self):
         """Update UI elements after loading a receipt"""
@@ -349,18 +338,17 @@ class ReceiptForm:
         for item in self.current_receipt:
             if hasattr(item, 'form_pointer_count'):
                 item.form_pointer_count.delete(0, tk.END)
-                item.form_pointer_count.insert(0, item.count)
+                item.form_pointer_count.insert(0, str(item.count))
 
             if hasattr(item, 'form_pointer_days'):
                 item.form_pointer_days.delete(0, tk.END)
-                item.form_pointer_days.insert(0, item.day_count)
+                item.form_pointer_days.insert(0, str(item.day_count))
 
-            item.calculate_price() 
             if hasattr(item, 'form_pointer_total'):
                 item.form_pointer_total.set(item.total_price.get())
 
-        # Update total price
-        self.refresh_total_and_balance()
+        self.total_price_var.set(self.current_receipt.get_total_price())
+        self.balance_due_var.set(self.current_receipt.balance_due.get_value())
 
     def create_form(self):
         """Create the visual form for data input"""
@@ -537,10 +525,12 @@ class ReceiptForm:
         self.print_button.grid(row=0, column=0, padx=5)
         self.save_button = ttk.Button(center_frame, text="Pouze uložit", command=self.save_button_click_handler)        
         self.save_button.grid(row=0, column=1, padx=5)
-        self.export_button = ttk.Button(center_frame, text="Export dat", command=self.export_button_click_handler)        
-        self.export_button.grid(row=0, column=2, padx=5)
-        #self.print_button = ttk.Button(main_frame, text="Uložit a vytisknout", command=self.print_button_click_handler)
-        #self.print_button.pack(pady=(20, 0))        
+        self.copy_button = ttk.Button(
+            center_frame, text="Vytisknout kopii", command=self.copy_button_click_handler
+        )
+        self.copy_button.grid(row=0, column=2, padx=5)
+        self.export_button = ttk.Button(center_frame, text="Export dat", command=self.export_button_click_handler)
+        self.export_button.grid(row=0, column=3, padx=5)
 
         # Initially disable all fields until a receipt is created or loaded
         self.disable_form_fields()
@@ -548,85 +538,54 @@ class ReceiptForm:
         self.refocus_main_window()
 
 ##################################  PDF Renderer ########################################
-    def get_receipt_dictionary(self) :
-        """Converts a Receipt object to a dictionary for rendering"""
-    
-        def render_print_row(self, itm, ctx):
-                """Render a single receipt item"""
-                ctx[itm.template_code+"_cnt"] = itm.count
-                ctx[itm.template_code+"_dCnt"] = itm.day_count
-                ctx[itm.template_code+"_ttlP"] = itm.total_price.get()
-                ctx["items"][itm.template_code] = {
-                    "label": itm.label,
-                    "price_label": itm.price_label,
-                    "count": itm.count,
-                    "day_count": itm.day_count,
-                    "total_price": itm.total_price.get(),
+    def get_receipt_dictionary(self, receipt: Receipt | None = None) -> dict[str, object]:
+        """Připraví ploché i vnořené hodnoty šablony z jediného dokladu."""
+        source = self.current_receipt if receipt is None else receipt
+        return {
+            **source.get_data_dict(),
+            "account_transfer_flag": source.get_account_transfer_text(),
+            "items": {
+                item.template_code: {
+                    "label": item.label,
+                    "price_label": item.unit_price_text(),
+                    "count": item.count,
+                    "day_count": item.day_count,
+                    "total_price": item.total_price.get(),
                 }
+                for item in source.all_items()
+            },
+        }
 
-
-        receipt_dict = {"items": {}}
-        # Hlavička dokladu
-        receipt_dict["receiptNr"] = self.current_receipt.receipt_nr.value
-        receipt_dict["customerName"] = self.current_receipt.customer_name.value
-        receipt_dict["documentId"] = self.current_receipt.document_id.value
-        receipt_dict["customerAddress"] = self.current_receipt.customer_address.value
-        receipt_dict["paymentDate"] = self.current_receipt.payment_date.value
-        receipt_dict["note"] = self.current_receipt.note.value
-        receipt_dict["auxItemText"] = self.current_receipt.aux_item_text.value
-        receipt_dict["auxItemAmount"] = self.current_receipt.aux_item_amount.get_value()
-        receipt_dict["depositInvoiceNumber"] = self.current_receipt.deposit_invoice_number.value
-        receipt_dict["depositAmount"] = self.current_receipt.deposit_amount.get_value()
-        receipt_dict["balanceDue"] = self.current_receipt.balance_due.get_value()
-        receipt_dict["account_transfer_flag"] = self.current_receipt.get_account_transfer_text()
-        
-        # Chatky
-        render_print_row(self, itm=self.current_receipt.challet_3plus_nights, ctx=receipt_dict)
-        render_print_row(self, itm=self.current_receipt.challet_1_2_nights, ctx=receipt_dict)
-        render_print_row(self, itm=self.current_receipt.bed_linen, ctx=receipt_dict)
-        render_print_row(self, itm=self.current_receipt.extra_person_15plus, ctx=receipt_dict)
-        render_print_row(self, itm=self.current_receipt.extra_person_6_14, ctx=receipt_dict)
-
-        # Ubytování v kempu (stany, karavany)
-        render_print_row(self, itm=self.current_receipt.camping_person_15plus, ctx=receipt_dict)
-        render_print_row(self, itm=self.current_receipt.camping_person_6_14, ctx=receipt_dict)
-        render_print_row(self, itm=self.current_receipt.camping_person_5, ctx=receipt_dict)
-        render_print_row(self, itm=self.current_receipt.camping_tent, ctx=receipt_dict)
-        render_print_row(self, itm=self.current_receipt.camping_caravan, ctx=receipt_dict)
-        render_print_row(self, itm=self.current_receipt.camping_trailer, ctx=receipt_dict)
-        render_print_row(self, itm=self.current_receipt.camping_electric_hookup, ctx=receipt_dict)
-        render_print_row(self, itm=self.current_receipt.camping_dog, ctx=receipt_dict)
-
-        # Parkování
-        render_print_row(self, itm=self.current_receipt.parking_car_parking_lot, ctx=receipt_dict)
-        render_print_row(self, itm=self.current_receipt.parking_car_camping, ctx=receipt_dict)
-        render_print_row(self, itm=self.current_receipt.parking_bike_camping, ctx=receipt_dict)
-        render_print_row(self, itm=self.current_receipt.parking_bike_parking_lot, ctx=receipt_dict)
-        render_print_row(self, itm=self.current_receipt.parking_bus, ctx=receipt_dict)
-        render_print_row(self, itm=self.current_receipt.parking_caravan, ctx=receipt_dict)
-        render_print_row(self, itm=self.current_receipt.parking_trailer, ctx=receipt_dict)
-
-        # Rekreační poplatek obci
-        render_print_row(self, itm=self.current_receipt.municipal_fee, ctx=receipt_dict)
-        render_print_row(self, itm=self.current_receipt.fee_free_persons, ctx=receipt_dict)
-
-        # Celková cena
-        receipt_dict["receiptTtlP"] = self.current_receipt.total_price.get_value()
-        return receipt_dict
-
-    def render_pdf_image(self, receipt: Receipt):
-        """Vygeneruje PDF podobu dokladu pro archivaci podle HTML šablony (Jinja2)
-        uložené v souboru podle klíče pdfTemplateLocation v config.json"""
+    def render_pdf_image(self, receipt: Receipt) -> bool:
+        """Vytvoří archivní PDF; případné opakování neukládá další verzi."""
         output_folder = Path(self.config.pdf_output_folder_single_docs)
-        output_folder.mkdir(parents=True, exist_ok=True)
-
-        output_file = output_folder / f"doklad_{receipt.receipt_nr.get_value().zfill(5)}_{datetime.now().strftime("%Y%m%d_%H%M%S")}.pdf"
-
+        number = receipt.receipt_nr.get_value()
+        output_file = output_folder / f"doklad_{number.zfill(5)}_{datetime.now():%Y%m%d_%H%M%S}.pdf"
         renderer = ReceiptPdfRenderer(self.config.pdf_template_location)
-        renderer.render_pdf(self.get_receipt_dictionary(), output_file)
+        context = self.get_receipt_dictionary(receipt)
+        while True:
+            try:
+                output_folder.mkdir(parents=True, exist_ok=True)
+                renderer.render_pdf(context, output_file)
+                break
+            except (OSError, RuntimeError, TemplateError, ValueError) as error:
+                if not messagebox.askretrycancel(
+                    "Vytvoření PDF",
+                    f"Doklad {number} je uložen, ale vytvoření PDF selhalo:\n{error}"
+                    "\n\nOpakovat pouze vytvoření PDF?",
+                    parent=self.root,
+                ):
+                    return False
 
-        # Open the generated PDF in the default program
-        os.startfile(str(output_file))
+        try:
+            os.startfile(str(output_file))
+        except OSError as error:
+            messagebox.showwarning(
+                "Otevření PDF",
+                f"PDF je uloženo v {output_file}, ale nepodařilo se ho otevřít:\n{error}",
+                parent=self.root,
+            )
+        return True
         
 ###########################################################         
 

@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import closing
 from odf.opendocument import load
 from odf import table, text
 from tkinter import messagebox
@@ -187,9 +188,6 @@ class ReceiptDataManager:
             new_cell.appendChild(text.P(text=text_value))
         ods_row.appendChild(new_cell)
 
-    def _format_account_transfer_flag(self, value):
-        return "ano" if self._coerce_value_for_field("account_transfer_flag", value) == 1 else "ne"
-    
     def get_next_receipt_number(self):
         """Finds the next available receipt number from the SQLite database"""
         try:
@@ -203,26 +201,40 @@ class ReceiptDataManager:
             messagebox.showerror("Chyba", f"Nepodařilo se načíst číslo dokladu: {e}")
             return 1
     
-    def load_receipt(self, receipt, receipt_nr, show_not_found_error=True) -> Receipt:
-        """Loads receipt data from SQLite by receipt number."""
+    def load_receipt(
+        self,
+        receipt: Receipt,
+        receipt_nr: str | int,
+        show_not_found_error: bool = True,
+        *,
+        version_id: int | None = None,
+    ) -> bool:
+        """Načte aktuální doklad, nebo pro kopii přesně určenou uloženou verzi."""
         try:
-            with self._connect() as connection:
-                cursor = connection.execute(
-                    "SELECT * FROM receipts WHERE receipt_nr = ? AND current_flag = 1 ORDER BY id DESC LIMIT 1",
-                    (str(receipt_nr),),
-                )
-                target_row = cursor.fetchone()
+            with closing(self._connect()) as connection:
+                if version_id is None:
+                    target_row = connection.execute(
+                        "SELECT * FROM receipts WHERE receipt_nr = ? AND current_flag = 1",
+                        (str(receipt_nr),),
+                    ).fetchone()
+                else:
+                    target_row = connection.execute(
+                        "SELECT * FROM receipts WHERE receipt_nr = ? AND id = ?",
+                        (str(receipt_nr), version_id),
+                    ).fetchone()
 
             if target_row is None:
                 if show_not_found_error:
-                    messagebox.showerror("Chyba", f"Doklad s číslem {receipt_nr} nebyl nalezen")
+                    messagebox.showerror(
+                        "Chyba",
+                        f"Doklad s číslem {receipt_nr} nebyl nalezen"
+                        if version_id is None
+                        else f"Uložená verze dokladu {receipt_nr} nebyla nalezena.",
+                    )
                 return False
 
             field_map = self._field_to_column_map(receipt)
             for field_code, column_name in field_map.items():
-                if column_name not in target_row.keys():
-                    continue
-
                 raw_value = target_row[column_name]
                 value = self._coerce_value_for_field(field_code, raw_value)
 
@@ -256,27 +268,38 @@ class ReceiptDataManager:
                 else:
                     receipt.set_field_value(field_code, int(value))
 
-            # Restore computed receipt_count flags for archive rendering without
-            # modifying persisted line totals.
             receipt.refresh_receipt_counts()
-
-            # Recalculate derived values to keep consistency after load.
-            receipt.calculate_balance_due()
-
+            receipt.version_id = target_row["id"]
             return True
-            
-        except Exception as e:
+
+        except (sqlite3.Error, IndexError, ValueError, OverflowError) as e:
             messagebox.showerror("Chyba", f"Nepodařilo se načíst doklad: {e}")
             return False
     
-    def save_receipt(self, receipt):
-        """Saves receipt data to SQLite (historized current row)."""
+    def save_receipt(self, receipt: Receipt) -> bool:
+        """Nový doklad nesmí přepsat existující, editace musí vycházet z aktuální verze."""
         try:
             data_dict = receipt.get_data_dict()
             field_map = self._field_to_column_map(receipt)
             receipt_nr = str(data_dict.get("receiptNr", "0"))
 
-            with self._connect() as connection:
+            with closing(self._connect()) as connection, connection:
+                connection.execute("BEGIN IMMEDIATE")
+                current = connection.execute(
+                    "SELECT id FROM receipts WHERE receipt_nr = ? AND current_flag = 1",
+                    (receipt_nr,),
+                ).fetchone()
+                current_id = current["id"] if current is not None else None
+                if current_id != receipt.version_id:
+                    connection.rollback()
+                    message = (
+                        f"Číslo dokladu {receipt_nr} již existuje. Založte nový doklad."
+                        if receipt.version_id is None
+                        else f"Doklad {receipt_nr} se mezitím změnil. Načtěte jej znovu."
+                    )
+                    messagebox.showerror("Konflikt při uložení", message)
+                    return False
+
                 available_columns = self._available_columns(connection)
 
                 payload = {}
@@ -288,11 +311,11 @@ class ReceiptDataManager:
                 # Ensure required key is always present.
                 payload["receipt_nr"] = receipt_nr
 
-                # Historization write: mark old current row inactive, insert new current snapshot.
-                connection.execute(
-                    "UPDATE receipts SET current_flag = 0 WHERE receipt_nr = ? AND current_flag = 1",
-                    (receipt_nr,),
-                )
+                if current_id is not None:
+                    connection.execute(
+                        "UPDATE receipts SET current_flag = 0 WHERE id = ?",
+                        (current_id,),
+                    )
 
                 insert_columns = ["receipt_nr"]
                 insert_values = [receipt_nr]
@@ -306,17 +329,26 @@ class ReceiptDataManager:
                 columns_sql = ", ".join(insert_columns + ["current_flag", "created_at"])
                 values_sql = placeholders + ", 1, datetime('now')"
 
-                connection.execute(
+                inserted = connection.execute(
                     f"INSERT INTO receipts ({columns_sql}) VALUES ({values_sql})",
                     tuple(insert_values),
                 )
+                new_id = inserted.lastrowid
+                if inserted.rowcount != 1 or new_id is None:
+                    raise sqlite3.IntegrityError("Nová verze dokladu nebyla zapsána.")
 
-            messagebox.showinfo("Info", "Data byla úspěšně uložena")
-            return True
-            
-        except Exception as e:
-            messagebox.showerror("Chyba", f"Nepodařilo se uložit soubor: {e}")
+        except (sqlite3.Error, OSError, OverflowError, ValueError) as error:
+            messagebox.showerror(
+                "Chyba",
+                f"Doklad se nepodařilo uložit: {error}\n"
+                "Po odstranění chyby zopakujte uložení. "
+                "Pokud host již zaplatil, nevybírejte peníze znovu.",
+            )
             return False
+
+        receipt.version_id = new_id
+        messagebox.showinfo("Info", "Data byla úspěšně uložena")
+        return True
     
     def create_backup(self):
         """Creates a backup copy of the primary data file in the backup folder"""
@@ -376,7 +408,7 @@ class ReceiptDataManager:
             template_headers = self._expand_row_headers(rows[0])
             normalized_headers = [self._normalize_template_column_name(header) for header in template_headers]
 
-            with self._connect() as connection:
+            with closing(self._connect()) as connection:
                 cursor = connection.execute(
                     "SELECT * FROM receipts WHERE current_flag = 1 ORDER BY CAST(receipt_nr AS INTEGER), receipt_nr"
                 )
@@ -397,7 +429,8 @@ class ReceiptDataManager:
                         continue
                     value = row_dict.get(header_name, "")
                     if header_name == "account_transfer_flag":
-                        value = self._format_account_transfer_flag(value)
+                        flag = self._coerce_value_for_field(header_name, value)
+                        value = Receipt.format_account_transfer_flag(int(flag))
                     self._append_ods_cell(new_row, value)
 
                 sheet.appendChild(new_row)
@@ -413,7 +446,7 @@ class ReceiptDataManager:
     def list_receipts(self):
         """Lists all current receipt numbers from the SQLite database"""
         try:
-            with self._connect() as connection:
+            with closing(self._connect()) as connection:
                 cursor = connection.execute(
                     "SELECT receipt_nr FROM receipts WHERE current_flag = 1 ORDER BY CAST(receipt_nr AS INTEGER) ASC"
                 )

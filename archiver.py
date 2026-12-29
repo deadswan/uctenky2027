@@ -133,20 +133,20 @@ class ArchiverForm:
     def _load_receipts_for_range(self, first: int, last: int) -> Tuple[List[Receipt], List[int]]:
         """Load persisted receipts for a requested range and track missing numbers."""
         loaded_receipts: List[Receipt] = []
-        skipped_receipt_numbers: List[int] = []
-
-        for receipt_number in range(first, last + 1):
-            receipt = Receipt()
-            receipt_found = self.data_manager.load_receipt(
-                receipt,
-                receipt_number,
-                show_not_found_error=False,
-            )
-            if not receipt_found:
-                skipped_receipt_numbers.append(receipt_number)
+        found: set[int] = set()
+        # Rozsah je číselný, ale klíč v SQLite musí zůstat textový (např. „007“).
+        for receipt_number in self.data_manager.list_receipts():
+            if not receipt_number.isdecimal():
                 continue
-            loaded_receipts.append(receipt)
+            number = int(receipt_number)
+            if not first <= number <= last:
+                continue
+            receipt = Receipt()
+            if self.data_manager.load_receipt(receipt, receipt_number, show_not_found_error=False):
+                loaded_receipts.append(receipt)
+                found.add(number)
 
+        skipped_receipt_numbers = [n for n in range(first, last + 1) if n not in found]
         return loaded_receipts, skipped_receipt_numbers
 
     def _render_archive_texts(self, receipts: List[Receipt]) -> List[str]:
@@ -188,11 +188,11 @@ class ArchiverForm:
         # Split the text into lines and add them to the PDF
         for receipt in text_to_be_printed:
             testpdf.set_xy( 0, 0)
-            testpdf.write( h=3.4, txt=receipt)
+            testpdf.write(3.4, receipt)
             if (testpdf.get_y() + pdf.get_y()) > 277:
                 pdf.add_page()
 
-            pdf.write( h=3.4, txt=receipt)
+            pdf.write(3.4, receipt)
 
         try:
             pdf.output(file_path)

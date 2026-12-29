@@ -1,7 +1,8 @@
+from collections.abc import Iterator
+
 from .ScalarString import ScalarString
 from .ScalarInt import ScalarInt
 from .ReceiptItem import ReceiptItem
-from .ReceiptItemChallet import ReceiptItemChallet
 from .ReceiptItemLinen import ReceiptItemLinen
 from datetime import datetime
 
@@ -92,6 +93,7 @@ class Receipt:
 
     def __init__(self):
         """Inicializace účtenky"""
+        self.version_id: int | None = None
         self.init_scalar_template_codes()
         self.init_receipt_item_template_codes()
         self.calculate_items_price()
@@ -109,7 +111,7 @@ class Receipt:
 
     def erase(self):
         """Inicializace účtenky"""
-       
+        self.version_id = None
         self.customer_name.value = ""
         self.backup_customer_name = ""
         self.customer_address.value = ""
@@ -175,6 +177,10 @@ class Receipt:
         
 
 
+    def all_items(self) -> Iterator[ReceiptItem]:
+        """Položky pro úložiště a šablonu včetně neúčtovaného řádku cP5."""
+        return (item for item in vars(self).values() if isinstance(item, ReceiptItem))
+
     def get_data_dict(self):
         """Vrátí slovník s hodnotami datových proměnných"""
         data = {
@@ -193,12 +199,10 @@ class Receipt:
             "account_transfer_flag": self.account_transfer_flag.get_value(),
         }
 
-        # Add receipt items
-        for attr_name, attr_value,  in vars(self).items():
-            if isinstance(attr_value, ReceiptItem):
-                data[attr_value.template_code + "_cnt"] = attr_value.count
-                data[attr_value.template_code + "_dCnt"] = attr_value.day_count 
-                data[attr_value.template_code + "_ttlP"] = attr_value.total_price.get()
+        for item in self.all_items():
+            data[item.template_code + "_cnt"] = item.count
+            data[item.template_code + "_dCnt"] = item.day_count
+            data[item.template_code + "_ttlP"] = item.total_price.get()
 
         return data
         
@@ -265,9 +269,7 @@ class Receipt:
     def refresh_receipt_counts(self):
         """Recompute per-line receipt_count while preserving persisted line totals."""
         for item in self:
-            persisted_total = item.total_price.get()
-            item.calculate_price()
-            item.total_price.set(persisted_total)
+            item.refresh_receipt_count()
 
     def calculate_total_price(self):
         """Výpočet celkové ceny"""
@@ -356,7 +358,7 @@ class Receipt:
 
         header = "--------------------------------------------------------------------------------\n"
 
-        header += "HOTOVOSTNÍ DOKLAD O ÚHRADĚ".center(80)  + "\n"
+        header += "DOKLAD O ÚHRADĚ".center(80) + "\n"
         header += "Číslo dokladu: " + self.receipt_nr.get_value().rjust(10) + "       Datum a čas vydání dokladu: " + self.payment_date.get_value() + "\n"
         header += "\n"
 
@@ -383,7 +385,7 @@ class Receipt:
             archive_text += item.receipt_label.ljust(41)
             archive_text += f"{item.count}".rjust(8) + \
                             f"{'-' if item.day_count == 0 else item.day_count}".rjust(12) + \
-                            f"{item.price},-".rjust(9) + \
+                            item.unit_price_text().rjust(9) + \
                             f"{item.total_price.get()}".rjust(8)+",-" + "\n"
 
 
@@ -414,9 +416,13 @@ class Receipt:
 
         return archive_text
 
-    def get_account_transfer_text(self):
-        """Vrátí textovou reprezentaci příznaku QR platby pro exporty."""
-        return "ano" if self.account_transfer_flag.get_value() == 1 else "ne"
+    @staticmethod
+    def format_account_transfer_flag(value: int) -> str:
+        """Záporná odpověď znamená jen nezaškrtnuté QR, nikoli důkaz hotovosti."""
+        return "ano" if value == 1 else "ne"
+
+    def get_account_transfer_text(self) -> str:
+        return self.format_account_transfer_flag(self.account_transfer_flag.get_value())
     
         
     
