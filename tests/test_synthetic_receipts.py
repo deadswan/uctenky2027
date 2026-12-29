@@ -1,13 +1,15 @@
-"""Uložení, historie a výstupy syntetických dokladů v SQLite (B02, B04, C08)."""
+"""Uložení, historie, výstupy a vazby na platby u syntetických dokladů."""
 
 from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import Mock, patch
+from uuid import uuid4
 
 import pytest
 
@@ -105,6 +107,101 @@ def test_uc06_second_save_preserves_original_amounts(
     loaded = Receipt()
     assert receipt_manager.load_receipt(loaded, number)
     assert loaded.get_data_dict() == receipt.get_data_dict()
+
+
+def test_d01_guest_edit_keeps_case_and_original_version(
+    synthetic_receipts: dict[str, Receipt],
+    receipt_manager: ReceiptDataManager,
+) -> None:
+    from lib.Payment import ReceiptLink, Settlement
+    from lib.PaymentOperations import PaymentOperations
+    from lib.Receipt import Receipt
+
+    receipt = synthetic_receipts["regular_stay"]
+    with pytest.raises(ValueError, match="Neuložený"):
+        ReceiptLink.from_saved(receipt)
+
+    assert receipt_manager.save_receipt(receipt)
+    original = ReceiptLink.from_saved(receipt)
+    payment = Settlement.from_saved(receipt, original).collect(
+        amount_czk=2_000,
+        method="qr",
+        paid_at=datetime.fromisoformat("2027-07-12T14:35:10+02:00"),
+    )
+    operations = PaymentOperations(iter(["0001"]).__next__)
+    operations.record(uuid4(), payment)
+    receipt.customer_name.set_value("Opravený host")
+    assert receipt_manager.save_receipt(receipt)
+    revised = ReceiptLink.from_saved(receipt, previous=original)
+
+    assert revised.case_id == original.case_id
+    assert revised.receipt_version_id != original.receipt_version_id
+    assert revised.receipt_nr == original.receipt_nr == "007"
+    assert operations.payments_for(revised.case_id) == (payment,)
+    assert payment.receipt == original
+    saved = Receipt()
+    assert receipt_manager.load_receipt(
+        saved, original.receipt_nr, version_id=original.receipt_version_id
+    )
+    assert saved.customer_name.get_value() == "Testovací host 007"
+    assert receipt_manager.load_receipt(saved, revised.receipt_nr)
+    assert saved.customer_name.get_value() == "Opravený host"
+
+    other = synthetic_receipts["grill_rental"]
+    assert receipt_manager.save_receipt(other)
+    with pytest.raises(ValueError, match="jinému dokladu"):
+        ReceiptLink.from_saved(other, previous=original)
+
+
+def test_d05_classify_saved_lines_without_using_free_text(
+    synthetic_receipts: dict[str, Receipt], receipt_manager: ReceiptDataManager
+) -> None:
+    from lib.Payment import ReceiptLink, Settlement
+
+    receipt = synthetic_receipts["municipal_fee"]
+    receipt.aux_item_text.set_value("Obecní poplatek")
+    receipt.aux_item_amount.set_value(100)
+    receipt.calculate_total_price()
+    assert receipt_manager.save_receipt(receipt)
+    link = ReceiptLink.from_saved(receipt)
+    bill = Settlement.from_saved(receipt, link)
+    payment = bill.collect(
+        amount_czk=2_752,
+        method="qr",
+        paid_at=datetime.fromisoformat("2027-07-12T14:35:10+02:00"),
+    )
+    assert payment.municipal_fee_czk == 102
+    assert payment.eet_amount_czk == 2_650
+
+    receipt.customer_name.set_value("Opravený host")
+    assert receipt_manager.save_receipt(receipt)
+    with pytest.raises(ValueError, match="verzi dokladu"):
+        Settlement.from_saved(receipt, link)
+
+
+def test_d06_p10_only_verified_deposit_reduces_collection(
+    synthetic_receipts: dict[str, Receipt], receipt_manager: ReceiptDataManager
+) -> None:
+    from lib.Payment import ReceiptLink, Settlement
+
+    receipt = synthetic_receipts["paid_invoice"]
+    assert receipt_manager.save_receipt(receipt)
+    link = ReceiptLink.from_saved(receipt)
+    with pytest.raises(ValueError, match="výpisu"):
+        Settlement.from_saved(receipt, link)
+
+    bill = Settlement.from_saved(receipt, link, deposit_verified=True)
+    assert bill.deposit_invoice_number == "TEST-ZF-010"
+    assert bill.balance_due_czk == 1_652
+    payment = bill.collect(
+        amount_czk=1_652,
+        method="cash",
+        paid_at=datetime.fromisoformat("2027-07-12T14:35:10+02:00"),
+    )
+    assert payment.amount_czk == 1_652
+    assert payment.municipal_fee_czk == 102
+    assert payment.eet_amount_czk == 1_550
+    assert receipt.deposit_amount.get_value() == 1_000
 
 
 def test_uc09_ods_exports_only_current_qr_values(

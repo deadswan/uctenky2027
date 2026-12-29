@@ -1,6 +1,6 @@
 # EET 2.0: co změnit v aplikaci Účtenky
 
-**Kemp Horka · Revize k 29. 12. 2026 · Analýza, nikoli implementace.** Provozní zadání vychází z [odpovědí analytika v etapě A](./pravidla_kempu_etapa_A.md) (A-0, rozpracováno). Technické a právní podklady k 30. 11. 2026 jsou uvedeny na konci.
+**Kemp Horka · Revize k 29. 12. 2026.** Provozní zadání vychází z [odpovědí analytika v etapě A](./pravidla_kempu_etapa_A.md) (A-0, uzavřeno). Technické a právní podklady k 30. 11. 2026 jsou uvedeny na konci.
 
 **Závěr:** Účtenky mají evidovat vlastní příjem z platby na recepci, nikoli celou cenu dokladu. Dnes ukládají verze dokladu; nemají deník plateb ani potvrzení FS. Budoucí odeslání nesmí záviset na úspěchu tiskárny. Zálohové faktury se dál zpracovávají mimo aplikaci.
 
@@ -26,16 +26,17 @@ Do vlastní tržby patří chatky, prádlo, stanování, parkování i **celá p
 | Příklad | Pohyb na recepci | Z toho obec | Výsledek pro EET |
 |---|---:|---:|---|
 | P01 – QR za služby | 2 000 Kč | 0 Kč | 1× 2 000 Kč |
-| P03 – cena 3 000 Kč, externě uhrazeno 1 000 Kč | 2 000 Kč | 0 Kč | 1× 2 000 Kč; pracovní varianta hotově nebo QR místo karty |
-| P09 – cena včetně poplatku | 1 250 Kč | 50 Kč podle A06, v rozpisu P09 uvedeno 0 Kč | 1× 1 200 Kč |
-| A06 – chatka 3 × 850 Kč, poplatek 2 × 3 × 17 Kč | 2 652 Kč | 102 Kč | Výpočet **2 550 Kč**, zadáno **2 500 Kč** – otevřeno |
-| P10 – stejný pobyt po úhradě 1 000 Kč mimo recepci | 1 652 Kč | 102 Kč | Výpočet **1 550 Kč**, zadáno **1 500 Kč** – otevřeno |
+| P09 – cena včetně poplatku | 1 250 Kč | 50 Kč | 1× 1 200 Kč |
+| A06 – chatka 3 × 850 Kč, poplatek 2 × 3 × 17 Kč | 2 652 Kč | 102 Kč | 1× 2 550 Kč |
+| P10 – stejný pobyt po doložené úhradě 1 000 Kč mimo recepci | 1 652 Kč | 102 Kč | 1× 1 550 Kč |
 | A06 – dřívější odjezd, přepočet ceny na 2 × 1 000 Kč a poplatek 68 Kč | −584 Kč | −34 Kč | 1× −550 Kč |
 | P14 – samostatné zapůjčení grilu | 100 Kč | 0 Kč | 1× 100 Kč |
 
 **A10:** Recepční může provést vratku nebo opravu sama, bez povinného důvodu. Vratka 200 Kč v hotovosti z hotovostní tržby 3 000 Kč znamená **+3 000, −200 Kč** (P06). Úplné storno s vrácením peněz stejným způsobem obrací celou původní evidovanou část. Oprava chyby v evidenci z 3 000 na 2 800 Kč znamená **+3 000, −3 000, +2 800 Kč** včetně originálu (P07), nikoli dva další fyzické pohyby peněz. Pouhá změna jména, adresy či čísla průkazu a překlep opravený před inkasem další tržbu nezakládají.
 
-**Stav zadání:** A05 určuje okamžik tržby (`dat_trzby`), A12 uvádí pro odeslání „Po vytištění dokladu“. Čas pokusu (`dat_odesl`) je samostatný údaj. Do vyjasnění vztahu k tisku počítá návrh s prvním pokusem hned při platbě, i když se netiskne. Také údaje o zálohách, kartě a některé částky se rozcházejí. [Přehled rozporů a jejich dopadů](./implementacni_plan_eet_2_0.md#rozpory-v-etapě-a) určuje, co musí analytik upřesnit. Kontrolní výpočty nejsou náhradou za uzavření těchto bodů.
+**Stav zadání:** [Body R1–R6 jsou vyřešeny](./implementacni_plan_eet_2_0.md#rozpory-v-etapě-a). P03 s kartou se nepoužívá. A05 určuje okamžik tržby (`dat_trzby`); při krátké technické prodlevě před zápisem se použije čas dokončení operace. První pokus má následovat ihned po zápisu, nezávisle na tisku. Další pokus dostane vlastní čas (`dat_odesl`) a UUID, nikoli nové číslo tržby.
+
+**Model etapy D:** [Vyúčtování a platba](../lib/Payment.py) nepřebírají údaje hosta. Vazba na vyúčtování zůstává i po změně verze dokladu. Potvrzení úhrady zálohy podle výpisu je samostatný vstup, nikoli důsledek vyplněného čísla faktury. [Úkony, tržby a pokusy](../lib/PaymentOperations.py) jsou zatím pouze v paměti. Trvalé zápisy a ochrana proti souběhu jsou návrhem pro etapu E.
 
 ## 2. Rozdíl oproti dnešní aplikaci
 
@@ -75,7 +76,7 @@ Zprávu sestavovat z výslovně povolených polí, nikoli serializací celého d
 
 | Pořadí | Kdo a co má zajistit | Výsledek |
 |---|---|---|
-| 1. Uzavřít pravidla | Analytik sladí příklady a čas odeslání s A03–A11 a uzavře rozhodovací tabulku. | Jednoznačné částky a časy pro zkoušky K; bez doplňování chybějících pravidel ve vývoji. |
+| 1. Uzavřít pravidla | Analytik uzavřel rozhodovací tabulku a příklady A12. | Částky a časy pro zkoušky K jsou stanoveny. |
 | 2. Připravit aplikaci | Vývoj: formulář, validace, migrace SQLite, deník plateb a pokusů, číslování, oddělení kopií. Staré verze dokladů ponechat beze změny; import historie nebo obnova zálohy **nesmí** automaticky vytvářet nové tržby. | Záznamy přežijí restart. Před migrací konzistentní záloha SQLite; po obnově starší kopie nejdřív sladit číslování a potvrzené/čekající platby, teprve potom uvolnit odesílání. ODS k obnově deníku nestačí. |
 | 3. Ověřit komunikaci | Vývoj použije výhradně zkušební EIČ, certifikáty a smyšlené platby na **Playgroundu**: `https://pg.trzbyeet.gov.cz/eet/services/EETServiceSOAP/v4`. V ostrém módu Playgroundu čekat `test=true` a POK končící `-ff`; při `overeni=true` úspěch znamená `Chyba kod="0"` **bez POK**. | Oddělená testovací konfigurace, fronta a důvěryhodné certifikáty; ani jeden výsledek není splněním produkční povinnosti. Ověřit i instalaci na čistých Windows: samotné `lxml` z [instalačního skriptu](../install_libraries.bat) nezajišťuje podpis; vybranou podpisovou knihovnu, její závislosti a XSD zahrnout do [balení aplikace](../form2.spec). |
 | 4. Připravit ostrou pokladnu | Provozovatel v [DIS+][registrace] ohlásí evidenční jednotky, získá EIČ/označení jednotky a pokladní certifikát `.p12` (PKCS#12). Správce v [konfiguraci](../lib/Config.py) nastaví prostředí, identitu pokladny, mezní dobu a odkaz na chráněný klíč. Heslo ani `.p12` nepatří do sdíleného JSON, repozitáře, PDF ani exportu. Vhodné je úložiště klíčů Windows s omezením přístupu. | Produkční adresa je `https://trzbyeet.gov.cz/eet/services/EETServiceSOAP/v4`; zveřejněné WSDL naopak odkazuje na Playground. Přepnutí výslovně správcem, bez přenosu testovací fronty. Pokladní certifikát má podle [provozních informací][prod] platnost 366 dní; pro první verzi stačí upozornění a ruční obnova, automatická obnova je samostatné rozšíření. |
@@ -83,7 +84,7 @@ Zprávu sestavovat z výslovně povolených polí, nikoli serializací celého d
 
 **Minimální akceptační zkoušky před nasazením** (návrh, nebyly provedeny):
 
-- Ověřit oba způsoby na recepci, pomocnou položku, poplatek, doplatek po externí úhradě, částečnou vratku, úplné storno a opravu podle [etapy K](./implementacni_plan_eet_2_0.md#k-přejímací-zkoušky-před-nasazením). U otevřených příkladů nejprve sjednotit zadání. Nezavádět příjem záloh ani import z účetnictví kvůli testům.
+- Ověřit oba způsoby na recepci, pomocnou položku, poplatek, doplatek po externí úhradě, částečnou vratku, úplné storno a opravu podle [etapy K](./implementacni_plan_eet_2_0.md#k-přejímací-zkoušky-před-nasazením). Nezavádět příjem záloh ani import z účetnictví kvůli testům.
 - Na stejném inkasu vyzkoušet dvojklik, obě cesty uložení, opravu jména, nový tisk po poruše tiskárny a export. Výsledek: jedna platba, nikoli nová tržba při každém výstupu. Chyba zápisu do SQLite nesmí vést k odeslání ani k hlášení úspěchu.
 - Simulovat ztracenou odpověď po přijetí, restart pokladny a obnovu internetu. Musí existovat tatáž platba se stejnými `Data`, dvě různá UUID pokusů a viditelný stav až do potvrzení. Ověřit upozornění před 48 hodinami i to, že po lhůtě záznam nezmizí.
 - Ověřit odmítnutí haléřů a cizí měny před zápisem. Na zkušební instalaci ověřit XML včetně záporné částky s `.00`, zprávu s varováním, odmítnutý podpis, neplatný certifikát a odpověď s cizím UUID. Pouze platné potvrzení ze správného prostředí smí uzavřít příslušný pokus. Zkontrolovat, že odchozí XML neobsahuje údaje hosta.

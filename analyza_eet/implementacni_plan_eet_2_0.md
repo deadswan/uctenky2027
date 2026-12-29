@@ -81,7 +81,7 @@ Plán zachovává **12 etap A–L** a stálá ID kroků. Rozhodnutí A01–A12 j
 
 ## D. Navrhnout platební model a identifikátory
 
-**Závislost:** A. **Odpovídá:** vývoj; význam částek vychází z rozhodnutí v A. Níže uvedené názvy jsou **návrh nových struktur**, nikoli popis existující databáze.
+**Závislost:** A. **Odpovídá:** vývoj. **Stav:** D01–D09 dokončeny. [Platební model](../lib/Payment.py) pracuje bez GUI, databáze a síťových volání. Trvalé uložení jeho vazeb a operací v SQLite je předmětem etapy E, potvrzování plateb ve formuláři etapy F.
 
 | Záznam | Co má identifikovat | Co identifikovat nemá |
 |---|---|---|
@@ -93,15 +93,19 @@ Plán zachovává **12 etap A–L** a stálá ID kroků. Rozhodnutí A01–A12 j
 | `uuid_zpravy` | Jeden konkrétní pokus vůči FS | Trvalou identitu platby |
 | `pok` | Potvrzení přijaté datové zprávy | Důkaz o tom, že odeslaná částka byla věcně správná |
 
-- [ ] **D01 – Svázat verze dokladu s vyúčtováním.** Platba musí zůstat dohledatelná i po opravě hostových údajů. Nezakládat případy před účtenkou kvůli zálohám ani nezavádět rezervační systém.
-- [ ] **D02 – Definovat obsah platby.** Uložit vazbu na vyúčtování a verzi dokladu, skutečnou částku, část pro obec, částku EET, čas tržby (`dat_trzby` podle A05), způsob (hotovost / QR na recepci), typ pohybu a případný odkaz na vracenou platbu. Čas odeslání (`dat_odesl`) patří k pokusu, nikoli k platbě.
-- [ ] **D03 – Vypočítat částku EET.** Pro inkaso i vratku platí **EET = skutečný pohyb na recepci − část pohybu pro obec**. Uložit obě složky podle A06. Celý poplatek připadá na doplatek: u P10 je to 1 652 − 102 = 1 550 Kč do EET. Při vratce použít znaménka obou částek: −584 − (−34) = −550 Kč.
-- [ ] **D04 – Peníze ukládat přesně.** Podle A11 pouze celé Kč. Haléře a cizí měnu odmítnout, neprovádět zaokrouhlení ani přepočet. Formát XML podle H03, bez binárního `float`.
-- [ ] **D05 – Uplatnit pravidla položek.** Vlastní služby včetně celé pomocné položky patří do EET při obou způsobech úhrady. Volný text neklasifikovat, částku již zahrnutou do ceny nepřičítat znovu. Poplatek pro obec vyloučit. Uchovat verzi pravidla; neznámý způsob nebo nejasný rozpad vyžaduje upozornění, ne tiché vynechání.
-- [ ] **D06 – Oddělit fakturu od inkasa.** `depositInvoiceNumber` a `depositAmount` ponechat na konečném dokladu. Pouze doložená externí úhrada snižuje návrh doplatku. Od skutečného doplatku ji znovu neodečítat. Samotné číslo faktury nedokládá úhradu ani nezakládá platbu či zprávu.
-- [ ] **D07 – Vymezit hranici vyúčtování.** Přeplatek se podle A08 nevyskytuje. Nezavádět jeho vypořádání ani kredit. Případnou částku nad cenu pobytu označit k prověření, nevytvářet automaticky vratku.
-- [ ] **D08 – Stanovit pravidlo proti dvojkliku.** Opakování téhož klíče a stejného obsahu vrátí původní výsledek. Stejný klíč s jinou částkou znamená konflikt. Dva různí hosté platící po 500 Kč jsou dvě samostatná inkasa.
-- [ ] **D09 – Rozlišit vratku, opravu a opakování.** Vratka je skutečný výdej, do EET jde záporná evidovaná část. Oprava P07 obrátí chybnou tržbu a založí správnou, obě s vlastními čísly a vazbou na originál. Sama o sobě není dalším pohybem hotovosti. Technické opakování naopak nemění původní data ani číslo tržby.
+- [x] **D01 – Svázat verze dokladu s vyúčtováním.** `ReceiptLink.from_saved` vyžaduje uloženou verzi. Při první vazbě vzniká `case_id` (UUID), při opravě se předá původní vazba a změní se jen `receipt_version_id`. [Test opravy hosta](../tests/test_synthetic_receipts.py) ověřuje dohledání obou verzí dokladu `007` a odmítnutí cizího dokladu. Zálohová faktura sama případ nezakládá.
+- [x] **D02 – Definovat obsah platby.** Neměnný záznam `Payment` nese vlastní `payment_id`, vazbu na vyúčtování a verzi, skutečný pohyb, část pro obec a EET, čas `paid_at` s pásmem (`dat_trzby`), způsob `cash`/`qr` a typ `collection`/`refund`. Vratka vyžaduje odkaz na původní platbu. Čas odeslání, UUID pokusu a POK nejsou součástí platby. [Testy modelu](../tests/test_payments.py) nepoužívají formulář.
+- [x] **D03 – Vypočítat částku EET.** `calculate_eet_amount` počítá **EET = skutečný pohyb na recepci − část pohybu pro obec**. Podíl obce nesmí mít opačné znaménko ani překročit pohyb. P10: 1 652 − 102 = 1 550 Kč. Částečná vratka K09c: −584 − (−34) = −550 Kč.
+- [x] **D04 – Peníze ukládat přesně.** [Kontrola částek](../lib/PaymentValidator.py) přijímá pouze celé Kč (`int`, měna `CZK`), ne haléře, cizí měny ani pravdivostní hodnoty. `format_eet_amount` připraví hodnotu pro H03 s tečkou a dvěma nulami (`1550.00`, `-550.00`) bez převodu přes `float`.
+- [x] **D05 – Uplatnit pravidla položek.** `Settlement` ověřuje součet služeb, pomocné položky a obecního poplatku vůči ceně dokladu. Do EET patří služby a celá pomocná položka právě jednou bez ohledu na text a způsob inkasa. `Payment` nese verzi pravidel `A-0`. Neznámá položka, nejasný rozpad či nepodporovaný způsob vyvolají chybu, nikoli vynechání tržby.
+- [x] **D06 – Oddělit fakturu od inkasa.** `depositInvoiceNumber` a `depositAmount` zůstávají na dokladu. Samotné číslo faktury nesnižuje doplatek. Kladná záloha vyžaduje číslo faktury a výslovné ověření úhrady podle výpisu (`deposit_verified`); bez něj model vyžádá kontrolu. P10: z ceny 2 652 Kč se 1 000 Kč odečte jen při návrhu doplatku. Nevzniká platba za zálohu ani inkaso při nulovém doplatku.
+- [x] **D07 – Vymezit hranici vyúčtování.** `SettlementReviewRequired` zastaví zpracování při záloze nad cenu pobytu, inkasu nad doplatek nebo doplatku, který nepokrývá celý poplatek obci. Obsluha dostane důvod k prověření, nevznikne automatická vratka ani kredit. P12 zůstává mimo rozsah.
+- [x] **D08 – Stanovit pravidlo proti dvojkliku.** V [modelu úkonů](../lib/PaymentOperations.py) má jedno potvrzení stálý `operation_key` (UUID). Shodný pokyn vrátí původní výsledek, změna částky, rozpisu, verze dokladu, způsobu či času vyvolá `OperationConflict`. [Test K12 na úrovni modelu](../tests/test_payment_operations.py) rozlišuje dvojklik od dvou hostů platících po 500 Kč. Ochrana mezi procesy a po restartu vyžaduje E04 a E08.
+- [x] **D09 – Rozlišit vratku, opravu a opakování.** [Záznam pohybu](../lib/PaymentOperations.py#L110) ověří původní inkaso, způsob vrácení a nevrácený zůstatek služeb i obce. P06 znamená dva pohyby a dvě tržby (+3 000, −200 Kč). Při nulovém podílu kempu nevznikne nulová tržba.
+  - **P07:** ke skutečně přijatým 2 800 Kč je doložena chybná tržba +3 000 Kč (`existing_sale`). [Oprava](../lib/PaymentOperations.py#L160) založí společně −3 000 Kč a +2 800 Kč s vlastními čísly a odkazem na originál. Nejde o vratku ani další inkaso. Opakovaný pokyn vrátí stejnou dvojici.
+  - **Technické opakování:** [další pokus](../lib/PaymentOperations.py#L209) používá stejnou tržbu včetně `porad_cis`, částky a `dat_trzby`. Liší se `uuid_zpravy`, `dat_odesl` a příznak `prvni_zaslani`. Jde o místní záznam, ne o přenos ani potvrzení FS.
+
+**Převzetí D:** `python -m pytest -q tests` – 103 úspěšných testů etap B–D. Samostatně prošlo 51 testů plateb s nedostupným Tkinterem, SQLite a tiskovými knihovnami. Vazbu na konkrétní verze ověřují navíc [syntetické doklady](../tests/test_synthetic_receipts.py) v dočasné SQLite. Model dostává čísla tržeb od volajícího; jejich trvalou rezervaci zajistí E07.
 
 ## E. Zavést migrace, transakce a ochranu historie
 
@@ -244,6 +248,6 @@ Označení P01–P14 odkazují na [příklady A12](./pravidla_kempu_etapa_A.md).
 
 ## Doporučený další krok
 
-**Pokračovat krokem D01 – svázat verze dokladu s vyúčtováním.** ID uložené verze z C05 označuje konkrétní podobu dokladu, nikoli celé vyúčtování nebo platbu.
+**Pokračovat krokem E01 – zavést verzi schématu.** Etapa D neprovedla migraci ani nezaložila žádné platby z historie dokladů.
 
 **Podklady pro schválení:** [zákon č. 180/2026 Sb., zejména §§ 4–8 a 14–20](https://eet.gov.cz/assets/cs/cmsmedia/pro-vyvojare/Uplne_zneni_Zakon_o_EET.pdf) · [oficiální rozcestník EET 2.0](https://eet.gov.cz/cs/o-eet/dokumenty-k-eet-2-0) · [příklady FS: zálohy, kauce, opravy a opakování, zejména str. 10–12, 25–30 a 33](https://eet.gov.cz/assets/cs/cmsmedia/pro-vyvojare/EET_popis_polozek_datove_zpravy.pdf) · [technická specifikace rozhraní v1.2](https://eet.gov.cz/assets/cs/cmsmedia/pro-vyvojare/EET_popis_rozhrani_v1.2.pdf) · [provozní podmínky produkce](https://eet.gov.cz/assets/cs/cmsmedia/pro-vyvojare/EET_pristupove_provozni_informace_Produk-4.pdf) a [Playgroundu](https://eet.gov.cz/assets/cs/cmsmedia/pro-vyvojare/EET_pristupove_provozni_informace_playgr-4.pdf).
