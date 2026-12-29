@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+{#-
+  Šablona PDF dokladu pro archivaci (Jinja2 -> HTML -> xhtml2pdf).
+
+  Dostupné proměnné:
+    receiptNr, paymentDate, customerName, documentId, customerAddress, note,
+    auxItemText, auxItemAmount, depositInvoiceNumber, depositAmount,
+    receiptTtlP, balanceDue, account_transfer_flag
+    items.<template_code>  - položka dokladu: label, price_label, count, day_count, total_price
+                             (např. items.ch3n.count; kódy viz lib/Receipt.py)
+    <template_code>_cnt / _dCnt / _ttlP - totéž jako ploché hodnoty (kompatibilita s ODT šablonou)
+    fonts_dir              - složka systémových fontů Windows
+
+  xhtml2pdf podporuje jen podmnožinu CSS 2.1: rozvržení drží tabulky, ne flexbox/grid.
+-#}
+{%- macro item_row(item, days=true, total=true) %}
+    <tr>
+      <td class="label">{{ item.label }}</td>
+      <td class="price">{{ item.price_label }}</td>
+      <td class="cnt">{{ item.count }}</td>
+      <td class="days{% if not days %} empty{% endif %}">{% if days %}{{ item.day_count }}{% endif %}</td>
+      <td class="ttl{% if not total %} empty{% endif %}">{% if total %}{{ item.total_price }}{% endif %}</td>
+    </tr>
+{%- endmacro %}
+{%- macro section_head(title, count_title="Počet") %}
+    <tr class="head">
+      <td class="label">{{ title }}</td>
+      <td class="price"></td>
+      <td class="cnt">{{ count_title }}</td>
+      <td class="days">Počet dní/nocí</td>
+      <td class="ttl">Celkem Kč</td>
+    </tr>
+{%- endmacro %}
+<html lang="cs">
+<head>
+  <meta charset="utf-8">
+  <style>
+    @font-face { font-family: Cambria; src: url("{{ fonts_dir }}/cambria.ttc"); }
+    @font-face { font-family: Cambria; src: url("{{ fonts_dir }}/cambriab.ttf"); font-weight: bold; }
+
+    @page { size: a4 landscape; margin: 2.5cm 1.6cm 2.5cm 1.6cm; }
+
+    body { font-family: Cambria; font-size: 8pt; }
+    p { margin: 0; }
+    table { width: 100%; }
+    td { padding: 0 0.19cm; vertical-align: middle; line-height: 1.25; }
+
+    .title { font-weight: bold; margin-bottom: 0.3cm; }
+
+    table.customer { margin-bottom: 0.25cm; }
+    table.customer td { padding: 0; font-weight: bold; }
+    table.customer td.first { width: 6.3cm; }
+    table.customer tr.gap td { padding-bottom: 0.3cm; }
+
+    table.items { margin-bottom: 0.25cm; }
+    /* svislé odsazení, aby diakritika (Č, Ř, Ž) ani dotahy (p, y) nesahaly na čáry */
+    table.items td { font-size: 7pt; line-height: 1; padding-top: 1.2pt; padding-bottom: 0.8pt; }
+    td.label { width: 9.6cm; border-left: 0.5pt solid #000; border-top: 0.5pt solid #000; border-bottom: 0.5pt solid #000; }
+    td.price { width: 3cm; text-align: right; font-weight: bold; border-right: 0.5pt solid #000; border-top: 0.5pt solid #000; border-bottom: 0.5pt solid #000; }
+    td.cnt { width: 4.6cm; }
+    td.days { width: 4.75cm; }
+    td.ttl { width: 4.55cm; }
+    /* šířka sloupců label + price + cnt + days */
+    td.aux { width: 21.95cm; }
+    td.cnt, td.days, td.ttl, td.aux { text-align: right; border: 0.5pt solid #000; }
+    td.aux { text-align: left; }
+    td.empty { background-color: #d9d9d9; }
+
+    table.items tr.head td { font-size: 8pt; font-weight: bold; text-align: right; padding-top: 0; padding-bottom: 0; border: none; border-bottom: 0.5pt solid #000; }
+    table.items tr.head td.label, table.items tr.head td.aux { text-align: left; }
+
+    table.totals { margin-bottom: 0.3cm; }
+    table.totals td { font-size: 8pt; font-weight: bold; padding: 0.1cm 0.1cm; border-top: 0.5pt solid #000; border-bottom: 0.5pt solid #000; }
+    table.totals td.t-label { width: 5.6cm; border-left: 0.5pt solid #000; }
+    table.totals td.t-value { width: 4.5cm; text-align: right; border-left: 0.5pt solid #000; border-right: 0.5pt solid #000; }
+
+    .note-title { font-weight: bold; }
+  </style>
+</head>
+<body>
+  <p class="title">Výpis položek hotovostního dokladu vystaveného v Kempu Horka</p>
+
+  <table class="customer">
+    <tr class="gap">
+      <td class="first">Číslo dokladu: {{ receiptNr }}</td>
+      <td>Datum vystavení dokladu: {{ paymentDate }}</td>
+    </tr>
+    <tr>
+      <td class="first">Jméno: {{ customerName }}</td>
+      <td>Číslo OP/pasu: {{ documentId }}</td>
+    </tr>
+    <tr>
+      <td colspan="2">Adresa: {{ customerAddress }}</td>
+    </tr>
+  </table>
+
+  <table class="items">
+    {{- section_head("Ubytování v chatkách") }}
+    {{- item_row(items.ch3n) }}
+    {{- item_row(items.ch2n) }}
+    {{- item_row(items.linn, days=false) }}
+    {{- item_row(items.eP15) }}
+    {{- item_row(items.eP6) }}
+  </table>
+
+  <table class="items">
+    {{- section_head("Ubytování v kempu (stany, karavany)") }}
+    {{- item_row(items.cP15) }}
+    {{- item_row(items.cP6) }}
+    {{- item_row(items.cP5, total=false) }}
+    {{- item_row(items.tent) }}
+    {{- item_row(items.cpr) }}
+    {{- item_row(items.cvn) }}
+    {{- item_row(items.eO) }}
+    {{- item_row(items.dog) }}
+  </table>
+
+  <table class="items">
+    {{- section_head("Parkování") }}
+    {{- item_row(items.carPk) }}
+    {{- item_row(items.carCp) }}
+    {{- item_row(items.bikeCp) }}
+    {{- item_row(items.bikePk) }}
+    {{- item_row(items.busPk) }}
+    {{- item_row(items.cprPk) }}
+    {{- item_row(items.trail) }}
+  </table>
+
+  <table class="items">
+    {{- section_head("Rekreační poplatek obci", count_title="Počet osob") }}
+    {{- item_row(items.mFee) }}
+    {{- item_row(items.feeFreePersons, total=false) }}
+  </table>
+
+  {#- Bez colspan: xhtml2pdf dělá řádky se sloučenými buňkami vyšší než ostatní #}
+  <table class="items">
+    <tr class="head">
+      <td class="aux">Ostatní</td>
+      <td class="ttl">Celkem Kč</td>
+    </tr>
+    <tr>
+      <td class="aux">{{ auxItemText }}</td>
+      <td class="ttl">{{ auxItemAmount }}</td>
+    </tr>
+  </table>
+
+  <table class="totals">
+    <tr>
+      <td class="t-label">Celkem Kč</td>
+      <td></td>
+      <td class="t-value">{{ receiptTtlP }}</td>
+    </tr>
+    <tr>
+      <td class="t-label">Zaplacená záloha</td>
+      <td>{{ depositInvoiceNumber }}</td>
+      <td class="t-value">{{ depositAmount }}</td>
+    </tr>
+    <tr>
+      <td class="t-label">K úhradě</td>
+      <td></td>
+      <td class="t-value">{{ balanceDue }}</td>
+    </tr>
+    <tr>
+      <td class="t-label">Placeno převodem?</td>
+      <td></td>
+      <td class="t-value">{{ account_transfer_flag }}</td>
+    </tr>
+  </table>
+
+  <p><span class="note-title">Poznámky:</span> {{ note }}</p>
+</body>
+</html>

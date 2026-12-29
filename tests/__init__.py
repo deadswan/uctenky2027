@@ -1,0 +1,1 @@
+"""Automatické testy aplikace Účtenky."""

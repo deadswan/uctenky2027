@@ -1,0 +1,12 @@
+{
+    "mainDataFile":"./data/uctenky.ods",
+    "mainDbFile":"./data/uctenky.db",
+    "backupFolder":"./data/zalohy",
+    "exportFolder":"./export",
+    "pdfTemplateLocation":"./template/receiptTemplate.html",
+    "pdfOutputFolderSingleDocs":"./export/pdf/jednotlive",
+    "pdfOutputFolderWeeklyBundles":"./export/pdf/tydny",
+    "archivePdfPath":"./export/pdf_pro_tisk",
+    "pdfOutputFolderMonthlyBundles":"./export/pdf/mesice",
+    "exportPasswordHash":"6460358a539e7210ef18cd80d9827bd17db45761d3f0aff1ebc5accb8ed84d6b"
+}
