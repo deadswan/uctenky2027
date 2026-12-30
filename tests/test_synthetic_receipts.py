@@ -14,23 +14,8 @@ from uuid import uuid4
 import pytest
 
 if TYPE_CHECKING:
-    import tkinter as tk
-
     from lib.Receipt import Receipt
     from lib.ReceiptDataManager import ReceiptDataManager
-
-
-@pytest.fixture
-def receipt_manager(
-    tk_root: tk.Tk, receipt_config: SimpleNamespace, dialogs: Mock
-) -> ReceiptDataManager:
-    """Každému testu poskytne vlastní SQLite bez dialogů aplikace."""
-    from lib.ReceiptDataManager import ReceiptDataManager
-
-    dialogs.showerror.side_effect = lambda title, message: pytest.fail(
-        f"{title}: {message}"
-    )
-    return ReceiptDataManager(receipt_config)
 
 
 @pytest.mark.parametrize(
@@ -83,8 +68,8 @@ def test_uc06_second_save_preserves_original_amounts(
     from lib.Receipt import Receipt
 
     receipt = synthetic_receipts["paid_invoice"]
-    number = receipt.receipt_nr.get_value()
     assert receipt_manager.save_receipt(receipt)
+    number = receipt.receipt_nr.get_value()
 
     receipt.aux_item_text.set_value("Zapůjčení grilu")
     receipt.aux_item_amount.set_value(100)
@@ -151,6 +136,39 @@ def test_d01_guest_edit_keeps_case_and_original_version(
     assert receipt_manager.save_receipt(other)
     with pytest.raises(ValueError, match="jinému dokladu"):
         ReceiptLink.from_saved(other, previous=original)
+
+
+def test_e03_case_survives_restart_and_customer_edit(
+    receipt_manager: ReceiptDataManager,
+    receipt_config: SimpleNamespace,
+    synthetic_receipts: dict[str, Receipt],
+) -> None:
+    from lib.Payment import ReceiptLink
+    from lib.Receipt import Receipt
+    from lib.ReceiptDataManager import ReceiptDataManager
+
+    receipt = synthetic_receipts["regular_stay"]
+    assert receipt_manager.save_receipt(receipt)
+    first = ReceiptLink.from_saved(receipt)
+    reopened = ReceiptDataManager(receipt_config)
+    edited = Receipt()
+    assert reopened.load_receipt(edited, first.receipt_nr)
+    assert ReceiptLink.from_saved(edited) == first
+    edited.customer_name.set_value("Opravený host")
+    assert reopened.save_receipt(edited)
+    second = ReceiptLink.from_saved(edited)
+    assert second.case_id == first.case_id
+    assert second.receipt_version_id != first.receipt_version_id
+    with closing(sqlite3.connect(reopened.db_path)) as db:
+        assert db.execute(
+            "SELECT case_id, first_version_id FROM receipt_cases"
+        ).fetchall() == [(str(first.case_id), first.receipt_version_id)]
+    edited.erase()
+    assert edited.case_id is None
+    assert reopened.load_receipt(
+        edited, first.receipt_nr, version_id=first.receipt_version_id
+    )
+    assert ReceiptLink.from_saved(edited) == first
 
 
 def test_d05_classify_saved_lines_without_using_free_text(

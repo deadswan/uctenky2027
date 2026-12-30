@@ -41,6 +41,8 @@ class Printer:
         """Vytiskne účtenku"""
         self.print_header(receipt.receipt_nr.get_value(), receipt.payment_date.get_value())
         self.p.textln(f"QR platba: {receipt.get_account_transfer_text()}")
+        if receipt.adjustment_text:
+            self.p.textln(receipt.adjustment_text)
 
         self.p.set(normal_textsize=True)
         self.p.textln("                    Počet      Cena     Částka")
@@ -65,10 +67,12 @@ class Printer:
             self.p.textln("Uhrazená záloha:".ljust(36) + f"{receipt.deposit_amount.get_value()},- Kč".rjust(12))
             if receipt.deposit_invoice_number.get_value():
                 self.p.textln(f"Číslo zálohové faktury: {receipt.deposit_invoice_number.get_value()}")
-            self.p.textln("Doplatek k úhradě:".ljust(36) + f"{receipt.balance_due.get_value()},- Kč".rjust(12))
+            label = "Doplatek po opravě:" if receipt.adjustment_text else "Doplatek k úhradě:"
+            self.p.textln(label.ljust(36) + f"{receipt.balance_due.get_value()},- Kč".rjust(12))
         else:
             self.p.set(double_height=True)
-            self.p.textln(f"Celkem k úhradě:                     {receipt.total_price.get_value()},- Kč")
+            label = "Celkem po opravě:" if receipt.adjustment_text else "Celkem k úhradě:"
+            self.p.textln(f"{label}                     {receipt.total_price.get_value()},- Kč")
             self.p.set(normal_textsize=True)   
 
 

@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from uuid import UUID
 
 from .ScalarString import ScalarString
 from .ScalarInt import ScalarInt
@@ -94,6 +95,8 @@ class Receipt:
     def __init__(self):
         """Inicializace účtenky"""
         self.version_id: int | None = None
+        self.case_id: UUID | None = None
+        self.adjustment_text = ""
         self.init_scalar_template_codes()
         self.init_receipt_item_template_codes()
         self.calculate_items_price()
@@ -112,6 +115,8 @@ class Receipt:
     def erase(self):
         """Inicializace účtenky"""
         self.version_id = None
+        self.case_id = None
+        self.adjustment_text = ""
         self.customer_name.value = ""
         self.backup_customer_name = ""
         self.customer_address.value = ""
@@ -180,6 +185,18 @@ class Receipt:
     def all_items(self) -> Iterator[ReceiptItem]:
         """Položky pro úložiště a šablonu včetně neúčtovaného řádku cP5."""
         return (item for item in vars(self).values() if isinstance(item, ReceiptItem))
+
+    def cancel_charges(self) -> None:
+        """Vynuluje položky opravné verze, nikoli číslo dokladu nebo hosta."""
+        if self.deposit_amount.get_value():
+            raise ValueError("Externí zálohu nelze stornovat na recepci.")
+        for item in self.all_items():
+            item.set_count(0)
+            item.set_day_count(0)
+            item.calculate_price()
+        self.aux_item_text.set_value("")
+        self.aux_item_amount.set_value(0)
+        self.calculate_total_price()
 
     def get_data_dict(self):
         """Vrátí slovník s hodnotami datových proměnných"""
@@ -374,6 +391,8 @@ class Receipt:
         """Vytiskne účtenku"""
        
         archive_text = self.get_archive_receipt_header()
+        if self.adjustment_text:
+            archive_text += self.adjustment_text + "\n"
 
         
         archive_text += "Účtovaná položka                            Počet  Počet nocí   Cena    Částka \n"
@@ -391,7 +410,7 @@ class Receipt:
 
 
         archive_text += "--------------------------------------------------------------------------------" + "\n"
-        archive_text += "Celkem k úhradě:                                                   "
+        archive_text += ("Celkem po opravě:" if self.adjustment_text else "Celkem k úhradě:").ljust(67)
         archive_text += f"{self.total_price.get_value()}".rjust(8)+ ",- Kč \n"
 
         if self.aux_item_text.get_value() or self.aux_item_amount.get_value() > 0:

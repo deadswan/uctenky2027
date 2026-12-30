@@ -5,7 +5,7 @@
   Dostupné proměnné:
     receiptNr, paymentDate, customerName, documentId, customerAddress, note,
     auxItemText, auxItemAmount, depositInvoiceNumber, depositAmount,
-    receiptTtlP, balanceDue, account_transfer_flag
+    receiptTtlP, balanceDue, account_transfer_flag, adjustment_text, training, playground
     items.<template_code>  - položka dokladu: label, price_label, count, day_count, total_price
                              (např. items.ch3n.count; kódy viz lib/Receipt.py)
     <template_code>_cnt / _dCnt / _ttlP - totéž jako ploché hodnoty (kompatibilita s ODT šablonou)
@@ -78,7 +78,10 @@
   </style>
 </head>
 <body>
+  {% if training %}<p class="title">NÁCVIK – NEPLATNÝ DOKLAD</p>{% endif %}
+  {% if playground %}<p class="title">PLAYGROUND – NEPLATNÝ DOKLAD</p>{% endif %}
   <p class="title">Výpis položek dokladu vystaveného v Kempu Horka</p>
+  {% if adjustment_text %}<p class="title">{{ adjustment_text }}</p>{% endif %}
 
   <table class="customer">
     <tr class="gap">
@@ -156,7 +159,7 @@
       <td class="t-value">{{ depositAmount }}</td>
     </tr>
     <tr>
-      <td class="t-label">K úhradě</td>
+      <td class="t-label">{{ "Po opravě bez zálohy" if adjustment_text else "K úhradě" }}</td>
       <td></td>
       <td class="t-value">{{ balanceDue }}</td>
     </tr>

@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
 
 RULE_VERSION = "A-0"
-_SERVICE_CODES = frozenset(
+SERVICE_CODES = frozenset(
     "ch3n ch2n linn eP15 eP6 cP15 cP6 tent cpr cvn eO dog "
     "carPk carCp bikeCp bikePk busPk cprPk trail".split()
 )
@@ -41,14 +41,17 @@ class ReceiptLink:
     def from_saved(
         cls, receipt: Receipt, *, previous: ReceiptLink | None = None
     ) -> ReceiptLink:
-        """Založí vazbu po prvním zápisu nebo převezme případ z předchozí verze."""
+        """Použije trvalé ID vyúčtování uložené s první verzí dokladu."""
         if receipt.version_id is None:
             raise ValueError("Neuložený doklad nelze přiřadit k vyúčtování.")
         number = receipt.receipt_nr.get_value()
-        if previous is not None and previous.receipt_nr != number:
+        if receipt.case_id is None:
+            raise ValueError("Uložený doklad nemá vazbu na vyúčtování.")
+        if previous is not None and (
+            previous.receipt_nr != number or previous.case_id != receipt.case_id
+        ):
             raise ValueError("Předchozí verze patří jinému dokladu.")
-        case_id = previous.case_id if previous is not None else uuid4()
-        return cls(case_id, receipt.version_id, number)
+        return cls(receipt.case_id, receipt.version_id, number)
 
 
 def calculate_eet_amount(amount_czk: int, municipal_fee_czk: int) -> int:
@@ -116,6 +119,36 @@ class SettlementReviewRequired(ValueError):
     """Vyúčtování musí prověřit obsluha, nejde o pokyn k vrácení peněz."""
 
 
+def validate_deposit(
+    *,
+    total_czk: int,
+    municipal_fee_czk: int,
+    deposit_invoice_number: str,
+    deposit_amount_czk: int,
+    deposit_verified: bool,
+) -> None:
+    """Stejná kontrola před potvrzením na recepci i při zápisu platby."""
+    if whole_czk(deposit_amount_czk) < 0:
+        raise ValueError("Uhrazená záloha nesmí být záporná.")
+    balance = whole_czk(total_czk) - deposit_amount_czk
+    if balance < 0:
+        raise SettlementReviewRequired(
+            f"Záloha převyšuje cenu pobytu o {-balance} Kč. Prověřte vyúčtování."
+        )
+    if deposit_amount_czk:
+        if (
+            not isinstance(deposit_invoice_number, str)
+            or not deposit_invoice_number.strip()
+        ):
+            raise ValueError("Chybí číslo uhrazené zálohové faktury.")
+        if deposit_verified is not True:
+            raise ValueError("Úhradu zálohové faktury ověřte podle výpisu z účtu.")
+    if balance < municipal_fee_czk:
+        raise SettlementReviewRequired(
+            "Doplatek nepokrývá celý poplatek obci. Prověřte vyúčtování."
+        )
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class Settlement:
     """Ověřený rozpis uloženého dokladu; sám o sobě není platbou."""
@@ -145,7 +178,7 @@ class Settlement:
                 if whole_czk(amount) != 0:
                     raise ValueError(f"Bezplatná položka {code} má nenulovou cenu.")
                 continue
-            if code not in _SERVICE_CODES:
+            if code not in SERVICE_CODES:
                 raise ValueError(f"Neznámá položka dokladu: {code}.")
             if whole_czk(amount) < 0:
                 raise ValueError(f"Položka {code} má zápornou cenu.")
@@ -154,25 +187,13 @@ class Settlement:
             raise ValueError("Součet služeb a poplatku neodpovídá ceně dokladu.")
         object.__setattr__(self, "municipal_fee_czk", fee)
 
-        if whole_czk(self.deposit_amount_czk) < 0:
-            raise ValueError("Uhrazená záloha nesmí být záporná.")
-        if self.balance_due_czk < 0:
-            raise SettlementReviewRequired(
-                f"Záloha převyšuje cenu pobytu o {-self.balance_due_czk} Kč. "
-                "Prověřte vyúčtování."
-            )
-        if self.deposit_amount_czk:
-            if (
-                not isinstance(self.deposit_invoice_number, str)
-                or not self.deposit_invoice_number.strip()
-            ):
-                raise ValueError("Chybí číslo uhrazené zálohové faktury.")
-            if self.deposit_verified is not True:
-                raise ValueError("Úhradu zálohové faktury ověřte podle výpisu z účtu.")
-        if self.balance_due_czk < fee:
-            raise SettlementReviewRequired(
-                "Doplatek nepokrývá celý poplatek obci. Prověřte vyúčtování."
-            )
+        validate_deposit(
+            total_czk=self.total_czk,
+            municipal_fee_czk=fee,
+            deposit_invoice_number=self.deposit_invoice_number,
+            deposit_amount_czk=self.deposit_amount_czk,
+            deposit_verified=self.deposit_verified,
+        )
 
     @property
     def balance_due_czk(self) -> int:
@@ -185,7 +206,8 @@ class Settlement:
     ) -> Settlement:
         """Převezme částky vybrané verze bez přepočtu ceníkem a bez údajů hosta."""
         if (
-            receipt.version_id != link.receipt_version_id
+            receipt.case_id != link.case_id
+            or receipt.version_id != link.receipt_version_id
             or receipt.receipt_nr.get_value() != link.receipt_nr
         ):
             raise ValueError("Rozpis nepatří zvolené verzi dokladu.")

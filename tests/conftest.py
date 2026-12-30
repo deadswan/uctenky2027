@@ -6,15 +6,17 @@ import socket
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, NoReturn
-from unittest.mock import Mock
+from typing import TYPE_CHECKING, NamedTuple, NoReturn
+from unittest.mock import Mock, patch
 
 import pytest
 
 if TYPE_CHECKING:
     import tkinter as tk
 
+    from form2 import ReceiptForm
     from lib.Receipt import Receipt
+    from lib.ReceiptDataManager import ReceiptDataManager
 
 
 @pytest.fixture(autouse=True)
@@ -32,8 +34,14 @@ def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def receipt_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """Izoluje konfigurované i relativní cesty od dat aplikace."""
+    from lib.SeasonDatabase import create_database
+
     monkeypatch.chdir(tmp_path)
+    create_database(
+        tmp_path / "test.db", first_receipt=7, width=3, environment="playground"
+    )
     return SimpleNamespace(
+        database_environment="playground",
         main_db_file=str(tmp_path / "test.db"),
         main_data_file=str(tmp_path / "test.ods"),
         backup_folder=str(tmp_path / "backup"),
@@ -65,6 +73,19 @@ def tk_root() -> Iterator[tk.Tk]:
         yield root
     finally:
         root.destroy()
+
+
+@pytest.fixture
+def receipt_manager(
+    tk_root: tk.Tk, receipt_config: SimpleNamespace, dialogs: Mock
+) -> ReceiptDataManager:
+    """Každému testu poskytne vlastní SQLite bez dialogů aplikace."""
+    from lib.ReceiptDataManager import ReceiptDataManager
+
+    dialogs.showerror.side_effect = lambda title, message: pytest.fail(
+        f"{title}: {message}"
+    )
+    return ReceiptDataManager(receipt_config)
 
 
 def _new_receipt(receipt_nr: str, document_id: str) -> Receipt:
@@ -118,3 +139,76 @@ def synthetic_receipts(tk_root: tk.Tk) -> dict[str, Receipt]:
         receipt.calculate_items_price()
         receipt.calculate_total_price()
     return receipts
+
+
+class SaveFlow(NamedTuple):
+    form: ReceiptForm
+    render_pdf: Mock
+    print_receipt: Mock
+    dialogs: Mock
+
+    def save(self, with_print: bool) -> None:
+        """Zavolá skutečnou obsluhu zvoleného tlačítka."""
+        if with_print:
+            self.form.print_button_click_handler()
+        else:
+            self.form.save_button_click_handler()
+
+    def stored_versions(self) -> list[tuple[str, int, int]]:
+        """Druhé spojení vidí jen skutečně potvrzené zápisy."""
+        import sqlite3
+        from contextlib import closing
+
+        with closing(sqlite3.connect(self.form.data_manager.db_path)) as connection:
+            return connection.execute(
+                "SELECT receipt_nr, receipt_ttlp, current_flag FROM receipts ORDER BY id"
+            ).fetchall()
+
+
+@pytest.fixture
+def save_flow(
+    tk_root: tk.Tk,
+    synthetic_receipts: dict[str, Receipt],
+    receipt_config: SimpleNamespace,
+    dialogs: Mock,
+) -> Iterator[SaveFlow]:
+    """Spustí skrytý formulář nad testovací SQLite bez tisku a otevření souborů."""
+    import tkinter as tk
+
+    from form2 import ReceiptForm
+    from lib.FiscalStore import RegisterIdentity
+
+    receipt = synthetic_receipts["regular_stay"]
+    number = receipt.receipt_nr.get_value()
+    date = receipt.payment_date.get_value()
+    dialogs.askretrycancel.return_value = False
+    dialogs.askokcancel.return_value = False
+    window = tk.Toplevel(tk_root)
+    window.withdraw()
+    try:
+        with (
+            patch("form2.Config", return_value=receipt_config),
+            patch("form2.messagebox", dialogs),
+            patch("form2.simpledialog.askstring", return_value=None),
+            patch("lib.ReceiptUIRenderer.messagebox", dialogs),
+            patch.object(ReceiptForm, "refocus_main_window"),
+            patch("form2.ReceiptPdfRenderer") as renderer,
+            patch("form2.os.startfile"),
+            patch("lib.ReceiptPrinterManager.Printer") as printer,
+        ):
+            printer.return_value.print_receipt.return_value = True
+            register = RegisterIdentity("playground", "CZ00000019", "11", "TEST")
+            with patch("form2.Receipt", return_value=receipt):
+                form = ReceiptForm(window, register=register)
+            receipt.receipt_nr.set_value(number)
+            receipt.payment_date.set_value(date)
+            form.enable_form_fields()
+            form.update_form()
+            yield SaveFlow(
+                form,
+                renderer.return_value.render_pdf,
+                printer.return_value.print_receipt,
+                dialogs,
+            )
+    finally:
+        window.destroy()

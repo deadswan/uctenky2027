@@ -3,87 +3,16 @@
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
-from types import SimpleNamespace
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING
 from unittest.mock import Mock, patch
 
 import pytest
 
 if TYPE_CHECKING:
-    import tkinter as tk
-
-    from form2 import ReceiptForm
     from lib.Receipt import Receipt
-
-
-class SaveFlow(NamedTuple):
-    form: ReceiptForm
-    render_pdf: Mock
-    print_receipt: Mock
-    dialogs: Mock
-
-    def save(self, with_print: bool) -> None:
-        """Zavolá skutečnou obsluhu zvoleného tlačítka."""
-        if with_print:
-            self.form.print_button_click_handler()
-        else:
-            self.form.save_button_click_handler()
-
-    def stored_versions(self) -> list[tuple[str, int, int]]:
-        """Druhé spojení vidí jen skutečně potvrzené zápisy."""
-        with closing(sqlite3.connect(self.form.data_manager.db_path)) as connection:
-            return connection.execute(
-                "SELECT receipt_nr, receipt_ttlp, current_flag FROM receipts ORDER BY id"
-            ).fetchall()
-
-
-@pytest.fixture
-def save_flow(
-    tk_root: tk.Tk,
-    synthetic_receipts: dict[str, Receipt],
-    receipt_config: SimpleNamespace,
-    dialogs: Mock,
-) -> Iterator[SaveFlow]:
-    """Spustí skrytý formulář nad testovací SQLite bez tisku a otevření souborů."""
-    import tkinter as tk
-
-    from form2 import ReceiptForm
-
-    receipt = synthetic_receipts["regular_stay"]
-    number = receipt.receipt_nr.get_value()
-    date = receipt.payment_date.get_value()
-    dialogs.askretrycancel.return_value = False
-    window = tk.Toplevel(tk_root)
-    window.withdraw()
-    try:
-        with (
-            patch("form2.Config", return_value=receipt_config),
-            patch("form2.messagebox", dialogs),
-            patch("form2.simpledialog.askstring", return_value=None),
-            patch("lib.ReceiptUIRenderer.messagebox", dialogs),
-            patch.object(ReceiptForm, "refocus_main_window"),
-            patch("form2.ReceiptPdfRenderer") as renderer,
-            patch("form2.os.startfile"),
-            patch("lib.ReceiptPrinterManager.Printer") as printer,
-        ):
-            printer.return_value.print_receipt.return_value = True
-            with patch("form2.Receipt", return_value=receipt):
-                form = ReceiptForm(window)
-            receipt.receipt_nr.set_value(number)
-            receipt.payment_date.set_value(date)
-            form.enable_form_fields()
-            form.update_form()
-            yield SaveFlow(
-                form,
-                renderer.return_value.render_pdf,
-                printer.return_value.print_receipt,
-                dialogs,
-            )
-    finally:
-        window.destroy()
+    from tests.conftest import SaveFlow
 
 
 @pytest.mark.parametrize(
@@ -116,6 +45,7 @@ def test_uc03_fully_paid_receipt_needs_no_new_payment(save_flow: SaveFlow) -> No
     form.deposit_invoice_number_entry.insert(0, "TEST-ZF-007")
     form.deposit_amount_entry.delete(0, "end")
     form.deposit_amount_entry.insert(0, "2000")
+    form.deposit_verified_check.invoke()
 
     form.save_button_click_handler()
 
@@ -192,18 +122,78 @@ def test_uc06_stale_edit_does_not_replace_newer_version(save_flow: SaveFlow) -> 
     save_flow.render_pdf.assert_called_once()
 
 
-def test_uc06_new_receipt_cannot_overwrite_existing_number(
+def test_e07_stale_preview_gets_new_number_without_overwrite(
     save_flow: SaveFlow, synthetic_receipts: dict[str, Receipt]
 ) -> None:
     form = save_flow.form
+    other = synthetic_receipts["grill_rental"]
+    other.receipt_nr.set_value("007")
+    assert form.data_manager.save_receipt(other)
     form.save_button_click_handler()
-    duplicate = synthetic_receipts["grill_rental"]
-    duplicate.receipt_nr.set_value("007")
 
-    assert not form.data_manager.save_receipt(duplicate)
-    assert duplicate.version_id is None
-    save_flow.dialogs.showerror.assert_called_once()
-    assert save_flow.stored_versions() == [("007", 2_000, 1)]
+    assert form.receipt_number_var.get() == "008"
+    assert form.current_receipt.receipt_nr.get_value() == "008"
+    assert save_flow.render_pdf.call_args.args[0]["receiptNr"] == "008"
+    assert save_flow.stored_versions() == [("007", 100, 1), ("008", 2_000, 1)]
+    assert form.data_manager.get_next_receipt_number() == "009"
+    save_flow.dialogs.showerror.assert_not_called()
+
+
+def test_e07_cancelled_draft_and_edit_do_not_consume_numbers(
+    save_flow: SaveFlow,
+) -> None:
+    form = save_flow.form
+    assert form.data_manager.get_next_receipt_number() == "007"
+    form.save_button_click_handler()
+    form.create_new_receipt()
+    form.create_new_receipt()
+    assert form.receipt_number_var.get() == "008 (návrh)"
+    form.receipt_nr_to_edit_entry.insert(0, "007")
+    form.get_edit_receipt_nr()
+    form.save_button_click_handler()
+    form.copy_button_click_handler()
+    assert form.data_manager.get_next_receipt_number() == "008"
+    assert save_flow.stored_versions() == [("007", 2_000, 0), ("007", 2_000, 1)]
+
+
+def test_e07_only_register_start_applies_higher_receipt_number(
+    save_flow: SaveFlow, tmp_path: Path, synthetic_receipts: dict[str, Receipt]
+) -> None:
+    """Změna souboru se uplatní až při novém spuštění pokladny, ne v archivu."""
+    from archiver import ArchiverForm
+    from form2 import ReceiptForm
+
+    form = save_flow.form
+    form.save_button_click_handler()
+    counter = tmp_path / "config" / "receipt_nr_counter.cfg"
+    counter.parent.mkdir()
+    counter.write_text("166", encoding="utf-8")
+    with (
+        patch("archiver.Config", return_value=form.config),
+        patch.object(ArchiverForm, "create_form"),
+    ):
+        ArchiverForm(Mock())
+    assert form.data_manager.get_next_receipt_number() == "008"
+
+    with patch.object(ReceiptForm, "create_form"):
+        restarted = ReceiptForm(Mock())
+        assert restarted.data_manager.get_next_receipt_number() == "166"
+        assert restarted.data_manager.save_receipt(synthetic_receipts["grill_rental"])
+        assert save_flow.stored_versions() == [("007", 2_000, 1), ("166", 100, 1)]
+        assert ReceiptForm(Mock()).data_manager.get_next_receipt_number() == "167"
+        counter.write_text("200", encoding="utf-8")
+        assert ReceiptForm(Mock()).data_manager.get_next_receipt_number() == "200"
+
+
+def test_e07_damaged_counter_never_falls_back_to_one(save_flow: SaveFlow) -> None:
+    form = save_flow.form
+    with closing(sqlite3.connect(form.data_manager.db_path)) as db, db:
+        db.execute("DELETE FROM counters WHERE name = 'receipt'")
+    assert form.data_manager.get_next_receipt_number() is None
+    form.save_button_click_handler()
+    assert save_flow.stored_versions() == []
+    save_flow.render_pdf.assert_not_called()
+    assert "čítač" in save_flow.dialogs.showerror.call_args.args[1]
 
 
 @pytest.mark.parametrize("with_print", [False, True], ids=["save", "save_and_print"])
@@ -334,6 +324,9 @@ def test_uc07_printer_failure_after_save(save_flow: SaveFlow) -> None:
     message = save_flow.dialogs.askretrycancel.call_args.args[1]
     assert "Doklad 007 je uložen" in message
     assert "Tisk se nezdařil" in message
+    assert save_flow.form.results.printer.get() == "Tisk se nezdařil"
+    assert save_flow.form.results.pdf.get() == "PDF uloženo"
+    assert save_flow.form.results.payment.get() == "Bez platby na recepci"
     assert save_flow.form.print_button.instate(["disabled"])
     assert save_flow.form.save_button.instate(["disabled"])
 
@@ -454,7 +447,7 @@ def test_uc08_pdf_and_thermal_print_use_saved_qr_flag(
     from lib.ReceiptPdfRenderer import ReceiptPdfRenderer
 
     form = save_flow.form
-    form.account_transfer_flag_var.set(flag)
+    (form.qr_option if flag else form.cash_option).invoke()
     template = Path(__file__).resolve().parents[1] / "template" / "receiptTemplate.html"
     save_flow.render_pdf.side_effect = ReceiptPdfRenderer(template).render_pdf
 

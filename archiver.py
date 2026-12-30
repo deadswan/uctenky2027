@@ -1,3 +1,4 @@
+import sqlite3
 import tkinter as tk
 from tkinter import ttk, messagebox, IntVar, simpledialog
 import sys
@@ -26,6 +27,8 @@ class ArchiverForm:
         self.current_receipt.receipt_nr.set_value("0")
        
         self.data_manager = ReceiptDataManager(self.config)
+        if self.data_manager.playground:
+            self.root.title("PLAYGROUND – archiv testovacích dokladů")
 
         self.create_form()
 
@@ -89,6 +92,12 @@ class ArchiverForm:
     def open_file_dialog(self, first_receipt_nr, last_receipt_nr):
         """Open a file dialog to select the output file path."""
         from tkinter import filedialog
+        if self.data_manager.playground:
+            try:
+                Path(self.config.archive_pdf_path).mkdir(parents=True, exist_ok=True)
+            except OSError as error:
+                messagebox.showerror("Playground", f"Nelze připravit testovací archiv: {error}")
+                return None
         file_path = filedialog.asksaveasfilename( defaultextension=".pdf"
                                                 , initialdir=self.config.get("archive_pdf_path", "")
                                                 , initialfile=f"uctenky_{first_receipt_nr}-{last_receipt_nr}__{datetime.now().strftime('%Y%m%d_%H%M%S')}.pdf"
@@ -151,7 +160,8 @@ class ArchiverForm:
 
     def _render_archive_texts(self, receipts: List[Receipt]) -> List[str]:
         """Render archive text using Receipt as the single formatting authority."""
-        return [receipt.get_archive_text() for receipt in receipts]
+        label = "PLAYGROUND – NEPLATNÝ DOKLAD\n" if self.data_manager.playground else ""
+        return [label + receipt.get_archive_text() for receipt in receipts]
 
     def _show_skipped_receipts_info(self, skipped_receipt_numbers: List[int]) -> None:
         """Show a single informational message about skipped receipt numbers."""
@@ -164,6 +174,12 @@ class ArchiverForm:
         """Create a PDF file with the given text."""
 
         if not file_path:
+            return False
+
+        if self.data_manager.playground and not Path(file_path).resolve().is_relative_to(
+            Path(self.config.archive_pdf_path).resolve()
+        ):
+            messagebox.showerror("Playground", "Uložte archiv do složky testovacích dokladů.")
             return False
 
         if not text_to_be_printed:
@@ -240,5 +256,11 @@ class ArchiverForm:
 
 if __name__ == "__main__":
     root = tk.Tk()
-    app = ArchiverForm(root)
-    root.mainloop()
+    try:
+        app = ArchiverForm(root)
+    except (sqlite3.Error, OSError, ValueError, KeyError) as error:
+        messagebox.showerror("Nelze otevřít archivaci", str(error), parent=root)
+        root.destroy()
+        raise SystemExit(1) from error
+    else:
+        root.mainloop()

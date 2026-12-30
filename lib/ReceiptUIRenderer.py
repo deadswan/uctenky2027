@@ -9,6 +9,39 @@ class ReceiptUIRenderer:
     
     def __init__(self):
         self.bold_font: tuple[str, int, str] = ("Arial", 10, "bold")
+
+    @staticmethod
+    def create_scrollable_body(root: tk.Misc) -> ttk.Frame:
+        """Položky lze posouvat, zatímco částky a akce zůstávají na obrazovce."""
+        holder = ttk.Frame(root)
+        holder.pack(fill=tk.BOTH, expand=True)
+        canvas = tk.Canvas(holder, highlightthickness=0, width=1, height=1)
+        scroll = ttk.Scrollbar(holder, orient=tk.VERTICAL, command=canvas.yview)
+        canvas.configure(yscrollcommand=scroll.set)
+        scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        body = ttk.Frame(canvas, padding=(4, 4))
+        window = canvas.create_window(0, 0, anchor=tk.NW, window=body)
+
+        def resize(_event: tk.Event) -> None:
+            canvas.itemconfigure(window, width=max(canvas.winfo_width(), body.winfo_reqwidth()))
+            canvas.configure(scrollregion=canvas.bbox("all"))
+
+        def scroll_to_field(event: tk.Event) -> None:
+            widget = event.widget
+            if not str(widget).startswith(f"{body}."):
+                return
+            top = widget.winfo_rooty() - canvas.winfo_rooty()
+            bottom = top + widget.winfo_height() - canvas.winfo_height()
+            if top < 0 or bottom > 0:
+                offset = top if top < 0 else bottom
+                canvas.yview_moveto((canvas.canvasy(0) + offset) / max(body.winfo_height(), 1))
+
+        body.bind("<Configure>", resize)
+        canvas.bind("<Configure>", resize)
+        root.bind("<MouseWheel>", lambda e: canvas.yview_scroll(-int(e.delta / 120), "units"), add="+")
+        root.bind("<FocusIn>", scroll_to_field, add="+")
+        return body
     
     def create_header_section(self, parent, label):
         """Creates a header section in the form"""

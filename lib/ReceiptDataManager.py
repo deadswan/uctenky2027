@@ -6,136 +6,41 @@ from tkinter import messagebox
 import shutil
 import os
 from datetime import datetime
+from uuid import UUID
 
+from lib.Payment import ReceiptLink
+from lib.PaymentOperations import OperationConflict, RecordedPayment
+from lib.PaymentStore import (
+    PaymentRequest,
+    current_receipt,
+    record_movement,
+    replay_payment,
+    write_receipt_version,
+)
 from lib.Receipt import Receipt
+from lib.SeasonDatabase import RECEIPT_COLUMNS, connect, database_path, next_number, transaction
 
 class ReceiptDataManager:
     """Handles loading and saving receipt data to/from files"""
     
     def __init__(self, config):
         self.config = config
-        self.db_path = self._resolve_db_path()
-        self._ensure_db_directory()
-        self._ensure_schema()
-
-    def _resolve_db_path(self):
-        """Resolve SQLite DB path with backward-compatible fallback."""
-        if hasattr(self.config, "main_db_file") and self.config.main_db_file:
-            return self.config.main_db_file
-
-        db_path = self.config.get("main_db_file")
-        if db_path:
-            return db_path
-
-        return "./data/uctenky.db"
-
-    def _ensure_db_directory(self):
-        db_dir = os.path.dirname(self.db_path)
-        if db_dir:
-            os.makedirs(db_dir, exist_ok=True)
+        profile = getattr(config, "eet", None)
+        self.register = profile.operational_register() if profile is not None else None
+        self.environment = getattr(config, "database_environment", "production")
+        self.playground = self.register is not None and self.environment == "playground"
+        self.db_path = database_path(getattr(config, "main_db_file", None))
+        with closing(self._connect()) as db:
+            if self.register is not None and db.execute(
+                """SELECT 1 FROM eet_outbox WHERE environment <> ? OR eic_popl <> ?
+                   OR id_jednotky <> ? OR id_pokl <> ? LIMIT 1""",
+                (self.register.environment, self.register.eic_popl,
+                 self.register.id_jednotky, self.register.id_pokl),
+            ).fetchone():
+                raise OperationConflict("Fronta tržeb patří jiné pokladně nebo prostředí.")
 
     def _connect(self):
-        connection = sqlite3.connect(self.db_path)
-        connection.row_factory = sqlite3.Row
-        return connection
-
-    def _normalize_column_name(self, field_code):
-        """Convert template-like field code to DB snake-style column name."""
-        normalized = []
-        for char in str(field_code):
-            if char.isupper():
-                normalized.append("_")
-                normalized.append(char.lower())
-            else:
-                normalized.append(char)
-        return "".join(normalized).strip("_").lower()
-
-    def _field_to_column_map(self, receipt):
-        scalar_map = {
-            "receiptNr": "receipt_nr",
-            "customerName": "customer_name",
-            "customerAddress": "customer_address",
-            "documentId": "document_id",
-            "paymentDate": "payment_date",
-            "note": "note",
-            "receiptTtlP": "receipt_ttlp",
-            "auxItemText": "aux_item_text",
-            "auxItemAmount": "aux_item_amount",
-            "depositInvoiceNumber": "deposit_invoice_number",
-            "depositAmount": "deposit_amount",
-            "balanceDue": "balance_due",
-            "account_transfer_flag": "account_transfer_flag",
-        }
-
-        data_dict = receipt.get_data_dict()
-        field_map = {}
-        for key in data_dict.keys():
-            if key in scalar_map:
-                field_map[key] = scalar_map[key]
-                continue
-            field_map[key] = self._normalize_column_name(key)
-
-        return field_map
-
-    def _available_columns(self, connection):
-        cursor = connection.execute("PRAGMA table_info(receipts)")
-        return {row["name"] for row in cursor.fetchall()}
-
-    def _ensure_schema(self):
-        """Create a minimum schema for Step 1 migration if missing."""
-        try:
-            with self._connect() as connection:
-                connection.execute(
-                    """
-                    CREATE TABLE IF NOT EXISTS receipts (
-                        id INTEGER PRIMARY KEY AUTOINCREMENT,
-                        receipt_nr TEXT NOT NULL,
-                        customer_name TEXT,
-                        customer_address TEXT,
-                        document_id TEXT,
-                        payment_date TEXT,
-                        note TEXT,
-                        receipt_ttlp INTEGER DEFAULT 0,
-                        current_flag INTEGER NOT NULL CHECK (current_flag IN (0,1)) DEFAULT 1,
-                        created_at TEXT NOT NULL DEFAULT (datetime('now'))
-                    )
-                    """
-                )
-
-                connection.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_receipts_current_receipt_nr ON receipts(receipt_nr, current_flag)"
-                )
-                connection.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_receipts_created_at ON receipts(created_at)"
-                )
-                connection.execute(
-                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_receipts_unique_current ON receipts(receipt_nr) WHERE current_flag = 1"
-                )
-
-                # Ensure item-level columns exist based on current domain model.
-                field_map = self._field_to_column_map(Receipt())
-                existing = self._available_columns(connection)
-                for field_code, column_name in field_map.items():
-                    if column_name in existing:
-                        continue
-
-                    if field_code.endswith("_cnt") or field_code.endswith("_dCnt") or field_code.endswith("_ttlP"):
-                        connection.execute(f"ALTER TABLE receipts ADD COLUMN {column_name} INTEGER DEFAULT 0")
-                    elif field_code in ("auxItemAmount", "depositAmount", "balanceDue", "account_transfer_flag"):
-                        connection.execute(f"ALTER TABLE receipts ADD COLUMN {column_name} INTEGER DEFAULT 0")
-                    elif field_code in ("auxItemText", "depositInvoiceNumber"):
-                        connection.execute(f"ALTER TABLE receipts ADD COLUMN {column_name} TEXT")
-                    elif field_code == "receiptNr":
-                        # Already created as technical key.
-                        continue
-                    elif field_code in ("customerName", "customerAddress", "documentId", "paymentDate", "note"):
-                        # Already created as scalar columns.
-                        continue
-                    else:
-                        connection.execute(f"ALTER TABLE receipts ADD COLUMN {column_name} TEXT")
-        except Exception:
-            # Constructor must not crash UI startup; methods display concrete errors later.
-            pass
+        return connect(self.db_path, environment=self.environment)
 
     def _coerce_value_for_field(self, field_code, value):
         if value is None:
@@ -188,18 +93,14 @@ class ReceiptDataManager:
             new_cell.appendChild(text.P(text=text_value))
         ods_row.appendChild(new_cell)
 
-    def get_next_receipt_number(self):
-        """Finds the next available receipt number from the SQLite database"""
+    def get_next_receipt_number(self) -> str | None:
+        """Náhled pro formulář. Číslo se přidělí teprve při uložení."""
         try:
-            with self._connect() as connection:
-                cursor = connection.execute(
-                    "SELECT COALESCE(MAX(CAST(receipt_nr AS INTEGER)), 0) + 1 AS next_nr FROM receipts WHERE current_flag = 1"
-                )
-                row = cursor.fetchone()
-                return int(row["next_nr"]) if row and row["next_nr"] else 1
-        except Exception as e:
+            with closing(self._connect()) as connection:
+                return next_number(connection, "receipt", reserve=False)
+        except sqlite3.Error as e:
             messagebox.showerror("Chyba", f"Nepodařilo se načíst číslo dokladu: {e}")
-            return 1
+            return None
     
     def load_receipt(
         self,
@@ -214,14 +115,19 @@ class ReceiptDataManager:
             with closing(self._connect()) as connection:
                 if version_id is None:
                     target_row = connection.execute(
-                        "SELECT * FROM receipts WHERE receipt_nr = ? AND current_flag = 1",
+                        "SELECT r.*, c.case_id FROM receipts r JOIN receipt_cases c USING(receipt_nr) "
+                        "WHERE r.receipt_nr = ? AND r.current_flag = 1",
                         (str(receipt_nr),),
                     ).fetchone()
                 else:
                     target_row = connection.execute(
-                        "SELECT * FROM receipts WHERE receipt_nr = ? AND id = ?",
+                        "SELECT r.*, c.case_id FROM receipts r JOIN receipt_cases c USING(receipt_nr) "
+                        "WHERE r.receipt_nr = ? AND r.id = ?",
                         (str(receipt_nr), version_id),
                     ).fetchone()
+                adjustment = ""
+                if target_row is not None:
+                    adjustment = self._adjustment_text(connection, target_row["id"])
 
             if target_row is None:
                 if show_not_found_error:
@@ -233,8 +139,7 @@ class ReceiptDataManager:
                     )
                 return False
 
-            field_map = self._field_to_column_map(receipt)
-            for field_code, column_name in field_map.items():
+            for field_code, column_name in RECEIPT_COLUMNS.items():
                 raw_value = target_row[column_name]
                 value = self._coerce_value_for_field(field_code, raw_value)
 
@@ -269,74 +174,114 @@ class ReceiptDataManager:
                     receipt.set_field_value(field_code, int(value))
 
             receipt.refresh_receipt_counts()
+            receipt.case_id = UUID(target_row["case_id"])
             receipt.version_id = target_row["id"]
+            receipt.adjustment_text = adjustment
             return True
 
         except (sqlite3.Error, IndexError, ValueError, OverflowError) as e:
             messagebox.showerror("Chyba", f"Nepodařilo se načíst doklad: {e}")
             return False
     
+    @staticmethod
+    def _adjustment_text(db: sqlite3.Connection, version_id: int) -> str:
+        refund = db.execute(
+            "SELECT amount_czk, municipal_fee_czk FROM payments "
+            "WHERE receipt_version_id = ? AND kind = 'refund'",
+            (version_id,),
+        ).fetchone()
+        if refund is not None:
+            return (
+                f"Opravný doklad: vráceno {-refund['amount_czk']} Kč, "
+                f"z toho pro obec {-refund['municipal_fee_czk']} Kč."
+            )
+        pair = db.execute(
+            """SELECT rev.original_number, rev.amount_czk, repl.amount_czk
+               FROM payment_operations op
+               JOIN eet_outbox rev ON rev.operation_key = op.operation_key AND rev.part = 'reversal'
+               JOIN eet_outbox repl ON repl.operation_key = op.operation_key AND repl.part = 'replacement'
+               WHERE op.receipt_version_id = ? AND op.kind = 'correction'""",
+            (version_id,),
+        ).fetchone()
+        if pair is not None:
+            return (
+                f"Opravný doklad: tržba {pair[0]}, {pair[1]} Kč a +{pair[2]} Kč. "
+                "Bez pohybu peněz."
+            )
+        return ""
+
+    def _write_receipt(self, db: sqlite3.Connection, receipt: Receipt) -> ReceiptLink:
+        """Zapíše verzi v otevřené transakci, bez změny formuláře a bez dialogů."""
+        if (receipt.version_id is None) != (receipt.case_id is None):
+            raise OperationConflict("Neúplná vazba na verzi dokladu.")
+        base = ReceiptLink.from_saved(receipt) if receipt.version_id is not None else None
+        return write_receipt_version(db, receipt.get_data_dict(), base)
+
+    @staticmethod
+    def _apply_link(receipt: Receipt, link: ReceiptLink) -> None:
+        receipt.receipt_nr.set_value(link.receipt_nr)
+        receipt.version_id = link.receipt_version_id
+        receipt.case_id = link.case_id
+
+    def save_with_payment(self, receipt: Receipt, request: PaymentRequest) -> RecordedPayment:
+        """Samostatný pokyn pro inkaso či vratku. Neotevírá dialog ani síť."""
+        if request.register.environment != self.environment or (
+            self.register is not None and request.register != self.register
+        ):
+            raise OperationConflict("Platba nepatří aktivnímu prostředí nebo pokladně.")
+        if self.environment == "production" and self.register is None:
+            raise OperationConflict("Bez aktivní produkční identity nelze uložit platbu.")
+        base = ReceiptLink.from_saved(receipt) if receipt.version_id is not None else None
+        data = receipt.get_data_dict()
+        fingerprint = request.fingerprint(data)
+        with transaction(self.db_path, environment=self.environment) as db:
+            result = replay_payment(db, request.operation_key, fingerprint, base)
+            if result is None:
+                link = base
+                if base is not None:
+                    row = current_receipt(db, base)
+                    if request.original_payment_id is not None or any(
+                        row[column] != data[code] for code, column in RECEIPT_COLUMNS.items()
+                    ):
+                        link = None
+                if link is None:
+                    link = self._write_receipt(db, receipt)
+                result = record_movement(db, request, link, fingerprint, receipt.version_id)
+        self._apply_link(receipt, result.payment.receipt)
+        return result
+
+    def recover_payment(self, receipt: Receipt, request: PaymentRequest) -> RecordedPayment | None:
+        """Po nejistém výsledku ověří stejný úkon bez nového zápisu."""
+        base = ReceiptLink.from_saved(receipt) if receipt.version_id is not None else None
+        fingerprint = request.fingerprint(receipt.get_data_dict())
+        with closing(self._connect()) as db:
+            result = replay_payment(db, request.operation_key, fingerprint, base)
+        if result is not None:
+            self._apply_link(receipt, result.payment.receipt)
+        return result
+
     def save_receipt(self, receipt: Receipt) -> bool:
-        """Nový doklad nesmí přepsat existující, editace musí vycházet z aktuální verze."""
+        """Uloží doklad bez vzniku platby a zveřejní číslo až po potvrzení zápisu."""
         try:
-            data_dict = receipt.get_data_dict()
-            field_map = self._field_to_column_map(receipt)
-            receipt_nr = str(data_dict.get("receiptNr", "0"))
-
-            with closing(self._connect()) as connection, connection:
-                connection.execute("BEGIN IMMEDIATE")
-                current = connection.execute(
-                    "SELECT id FROM receipts WHERE receipt_nr = ? AND current_flag = 1",
-                    (receipt_nr,),
-                ).fetchone()
-                current_id = current["id"] if current is not None else None
-                if current_id != receipt.version_id:
-                    connection.rollback()
-                    message = (
-                        f"Číslo dokladu {receipt_nr} již existuje. Založte nový doklad."
-                        if receipt.version_id is None
-                        else f"Doklad {receipt_nr} se mezitím změnil. Načtěte jej znovu."
-                    )
-                    messagebox.showerror("Konflikt při uložení", message)
-                    return False
-
-                available_columns = self._available_columns(connection)
-
-                payload = {}
-                for field_code, column_name in field_map.items():
-                    if column_name not in available_columns:
-                        continue
-                    payload[column_name] = self._coerce_value_for_field(field_code, data_dict.get(field_code))
-
-                # Ensure required key is always present.
-                payload["receipt_nr"] = receipt_nr
-
-                if current_id is not None:
-                    connection.execute(
-                        "UPDATE receipts SET current_flag = 0 WHERE id = ?",
-                        (current_id,),
-                    )
-
-                insert_columns = ["receipt_nr"]
-                insert_values = [receipt_nr]
-                for column_name, value in payload.items():
-                    if column_name == "receipt_nr":
-                        continue
-                    insert_columns.append(column_name)
-                    insert_values.append(value)
-
-                placeholders = ", ".join(["?"] * len(insert_columns))
-                columns_sql = ", ".join(insert_columns + ["current_flag", "created_at"])
-                values_sql = placeholders + ", 1, datetime('now')"
-
-                inserted = connection.execute(
-                    f"INSERT INTO receipts ({columns_sql}) VALUES ({values_sql})",
-                    tuple(insert_values),
-                )
-                new_id = inserted.lastrowid
-                if inserted.rowcount != 1 or new_id is None:
-                    raise sqlite3.IntegrityError("Nová verze dokladu nebyla zapsána.")
-
+            with transaction(self.db_path, environment=self.environment) as db:
+                if receipt.case_id is not None and db.execute(
+                    "SELECT 1 FROM payments WHERE case_id = ?", (str(receipt.case_id),)
+                ).fetchone():
+                    row = current_receipt(db, ReceiptLink.from_saved(receipt))
+                    data = receipt.get_data_dict()
+                    if any(
+                        row[column] != data[code]
+                        for code, column in RECEIPT_COLUMNS.items()
+                        if code not in ("customerName", "customerAddress", "documentId", "note", "paymentDate")
+                    ):
+                        raise OperationConflict(
+                            "Po inkasu nelze změnit vyúčtování pouhým uložením. "
+                            "Při vracení peněz použijte „Vrátit platbu“."
+                        )
+                link = self._write_receipt(db, receipt)
+        except OperationConflict as error:
+            messagebox.showerror("Konflikt při uložení", str(error))
+            return False
         except (sqlite3.Error, OSError, OverflowError, ValueError) as error:
             messagebox.showerror(
                 "Chyba",
@@ -346,7 +291,7 @@ class ReceiptDataManager:
             )
             return False
 
-        receipt.version_id = new_id
+        self._apply_link(receipt, link)
         messagebox.showinfo("Info", "Data byla úspěšně uložena")
         return True
     

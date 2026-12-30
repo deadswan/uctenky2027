@@ -1,16 +1,68 @@
 """Pravidla potvrzovacích úkonů v paměti; trvalé zápisy patří do etapy E."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
-from .Payment import Payment
+from .Payment import Payment, ReceiptLink, calculate_eet_amount
 from .PaymentValidator import validate_timestamp, whole_czk
 
 
 class OperationConflict(ValueError):
     """Klíč již označuje jiný úkon."""
+
+
+@dataclass(frozen=True, slots=True)
+class RefundBalance:
+    """Dosud nevrácené části jednoho inkasa, obě jako kladné částky."""
+
+    original: Payment
+    services_czk: int
+    fee_czk: int
+
+    @property
+    def total_czk(self) -> int:
+        return self.services_czk + self.fee_czk
+
+    @classmethod
+    def remaining(
+        cls, original: Payment, movements: Iterable[Payment]
+    ) -> "RefundBalance":
+        if original.kind != "collection":
+            raise ValueError("Vratka musí odkazovat na inkaso.")
+        services = original.eet_amount_czk
+        fee = original.municipal_fee_czk
+        for movement in movements:
+            if movement.original_payment_id == original.payment_id:
+                services += movement.eet_amount_czk
+                fee += movement.municipal_fee_czk
+        return cls(original, services, fee)
+
+    def validate(self, amount: int, fee: int) -> None:
+        services = calculate_eet_amount(amount, fee)
+        if amount <= 0:
+            raise ValueError("Zadejte kladnou částku vratky v celých Kč.")
+        if services > self.services_czk or fee > self.fee_czk:
+            raise ValueError("Vratka překračuje zbývající částku služeb nebo poplatku.")
+
+
+def validate_refund_document(
+    movements: tuple[Payment, ...],
+    amount: int,
+    fee: int,
+    balance_due: int,
+    document_fee: int,
+) -> None:
+    """Opravný doklad musí odpovídat všem pohybům po navržené vratce."""
+    expected = sum(p.amount_czk for p in movements) - amount
+    expected_fee = sum(p.municipal_fee_czk for p in movements) - fee
+    if (balance_due, document_fee) != (expected, expected_fee):
+        raise ValueError(
+            "Nejdříve přes „Upravit doklad“ změňte položky bez uložení. "
+            f"Po vratce má být doplatek na dokladu {expected} Kč, "
+            f"z toho pro obec {expected_fee} Kč."
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +97,7 @@ class FiscalCorrection:
     operation_key: UUID
     reversal: FiscalSale
     replacement: FiscalSale
+    receipt: ReceiptLink
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,14 +151,8 @@ class PaymentOperations:
         if refund.method != original.method:
             raise ValueError("Vratku je nutné provést původním způsobem úhrady.")
 
-        services = original.eet_amount_czk
-        fee = original.municipal_fee_czk
-        for movement in self._payments.values():
-            if movement.original_payment_id == original.payment_id:
-                services += movement.eet_amount_czk
-                fee += movement.municipal_fee_czk
-        if -refund.eet_amount_czk > services or -refund.municipal_fee_czk > fee:
-            raise ValueError("Vratka překračuje zbývající částku služeb nebo poplatku.")
+        remaining = RefundBalance.remaining(original, self._payments.values())
+        remaining.validate(-refund.amount_czk, -refund.municipal_fee_czk)
 
     def record(
         self,
@@ -201,7 +248,7 @@ class PaymentOperations:
         pair = {reversal.porad_cis: reversal, replacement.porad_cis: replacement}
         if len(pair) != 2 or self._sales.keys() & pair.keys():
             raise OperationConflict("Oprava vyžaduje dvě nová různá čísla tržeb.")
-        result = FiscalCorrection(operation_key, reversal, replacement)
+        result = FiscalCorrection(operation_key, reversal, replacement, payment.receipt)
         self._sales.update(pair)
         self._operations[operation_key] = result
         return result
